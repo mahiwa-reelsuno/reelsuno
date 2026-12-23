@@ -35,32 +35,46 @@ VITE_FIREBASE_APP_ID=1:1009004648950:web:bd6c2e7174ad45bccc8fd7
 ```
 > Keep `GEMINI_API_KEY`, `PEXELS_API_KEY`, and `CHATGPT_WEBHOOK_SECRET` strictly on the backend server — never prefix them with `VITE_` and never put them in `.env.local` for frontend builds.
 
-## 3. Authenticate Firebase CLI
-Sign in with the Google account that owns `reelsuno-e37d8`:
-```bash
-firebase login --reauth
-```
-Confirm the active project matches `reelsuno-e37d8`:
-```bash
-firebase use
-```
-(Already configured in `.firebaserc` as `"default": "reelsuno-e37d8"`.)
+## 3. Deploy from Google Cloud Shell (GitHub: `mahiwa-reelsuno/reelsuno`, branch `main`)
+1. Open [Google Cloud Shell](https://shell.cloud.google.com/) signed in as the owner of `reelsuno-e37d8`.
+2. Clone (or pull) the synchronized GitHub repository:
+   ```bash
+   git clone https://github.com/mahiwa-reelsuno/reelsuno.git
+   cd reelsuno
+   git checkout main
+   git pull origin main
+   ```
+3. Install dependencies:
+   ```bash
+   npm install
+   ```
+4. Create `.env.local` in Cloud Shell (do **not** commit this file; `.gitignore` already excludes `.env*`):
+   ```bash
+   cat <<'EOF' > .env.local
+   VITE_FIREBASE_API_KEY=<paste_your_reelsuno_web_api_key>
+   VITE_FIREBASE_AUTH_DOMAIN=reelsuno-e37d8.firebaseapp.com
+   VITE_FIREBASE_PROJECT_ID=reelsuno-e37d8
+   VITE_FIREBASE_STORAGE_BUCKET=reelsuno-e37d8.firebasestorage.app
+   VITE_FIREBASE_MESSAGING_SENDER_ID=1009004648950
+   VITE_FIREBASE_APP_ID=1:1009004648950:web:bd6c2e7174ad45bccc8fd7
+   EOF
+   ```
+5. Build the production bundle and verify `dist/` is non-empty:
+   ```bash
+   npm run build
+   ls -lh dist/ dist/ffmpeg/
+   ```
+6. Select the existing Firebase project and deploy Hosting, Firestore rules, and indexes:
+   ```bash
+   npx firebase-tools login --no-localhost
+   npx firebase-tools use reelsuno-e37d8
+   npx firebase-tools deploy --project reelsuno-e37d8 --only hosting,firestore:rules,firestore:indexes
+   ```
+7. Verify the live site loads ReelSuno:
+   - `https://reelsuno-e37d8.web.app`
+   - `https://reelsuno-e37d8.firebaseapp.com`
 
-## 4. Build the Production Bundle
-```bash
-npm run build
-```
-This outputs the static production site, bundled vertical backdrops, and local FFmpeg WASM assets into `dist/`.
-
-## 5. Deploy Hosting, Firestore Rules & Indexes
-```bash
-firebase deploy --project reelsuno-e37d8 --only hosting,firestore:rules,firestore:indexes
-```
-Verify the deployed URL printed by the CLI:
-- `https://reelsuno-e37d8.web.app`
-- `https://reelsuno-e37d8.firebaseapp.com`
-
-## 6. Optional Server-Side AI / TTS / Stock Search Backend
+## 4. Optional Server-Side AI / TTS / Stock Search Backend
 Static Firebase Hosting serves the full frontend studio, local IndexedDB projects, royalty-free synthesized music, and real browser-based MP4 export (`WebCodecs` + local `FFmpeg.wasm`).
 
 To enable server-side AI features in production (`POST /api/ai/shayari`, `POST /api/ai/voiceover`, `GET /api/images/search`, `POST /api/integrations/chatgpt/import`):
