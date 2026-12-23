@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BrainCircuit,
   Download,
   Film,
   FolderKanban,
@@ -14,10 +15,15 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  AiProviderId,
   DashboardSection,
   DesignedVoicePersona,
+  DirectorChatMessage,
   EditorStep,
+  EmotionProfile,
   FavoriteShayariItem,
+  FavoriteVoiceEntry,
+  LearningMemoryState,
   NarrationProjectItem,
   ReelProject,
   ReelSlide,
@@ -27,6 +33,7 @@ import type {
   ServerCapabilityStatus,
   ShayariTheme,
   StudioPreferences,
+  VoiceFeedbackTag,
 } from './types/reel';
 import {
   BUNDLED_AESTHETIC_BACKDROPS,
@@ -38,28 +45,45 @@ import {
 import { ROYALTY_FREE_LIBRARY } from './lib/musicEngine';
 import { getReelTemplatePreset } from './lib/voiceCatalog';
 import {
+  deleteCustomEmotionLocal,
   deleteFavoriteShayariLocal,
+  deleteFavoriteVoiceLocal,
   deleteNarrationProjectLocal,
   deleteProjectLocal,
   deleteRenderedDownload,
   deleteSavedAudioLocal,
   deleteVoicePersonaLocal,
+  exportLearningMemoryJson,
+  listCustomEmotionsLocal,
+  listDirectorHistoryLocal,
   listFavoriteShayariLocal,
+  listFavoriteVoicesLocal,
   listNarrationProjectsLocal,
   listProjectsLocal,
   listRenderedDownloads,
   listSavedAudioLocal,
   listVoicePersonasLocal,
+  loadLearningMemoryLocal,
   loadStudioPreferences,
+  resetLearningMemoryLocal,
   saveAudioLocal,
+  saveCustomEmotionLocal,
+  saveDirectorHistoryLocal,
   saveFavoriteShayariLocal,
+  saveFavoriteVoiceLocal,
+  saveLearningMemoryLocal,
   saveNarrationProjectLocal,
   saveProjectLocal,
   saveStudioPreferences,
   saveVoicePersonaLocal,
 } from './lib/storageDb';
 import {
+  applyFeedbackToLearningMemory,
+  createDefaultLearningMemory,
+} from './lib/localAssistant';
+import {
   deleteFavoriteShayariFromCloud,
+  deleteFavoriteVoiceFromCloud,
   deleteNarrationProjectFromCloud,
   deleteProjectFromCloudFirestore,
   deleteSavedAudioFromCloud,
@@ -72,7 +96,9 @@ import {
   signInWithGoogleNewFirebase,
   signOutNewFirebase,
   subscribeToFirebaseAuth,
+  syncCustomEmotionToCloud,
   syncFavoriteShayariToCloud,
+  syncFavoriteVoiceToCloud,
   syncNarrationProjectToCloud,
   syncProjectToCloudFirestore,
   syncSavedAudioMetadataToCloud,
@@ -92,6 +118,7 @@ import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
 import { MyAudioSection } from './components/sections/MyAudioSection';
 import { FavoriteShayariSection } from './components/sections/FavoriteShayariSection';
 import { AiVoiceStudioSection } from './components/sections/AiVoiceStudioSection';
+import { VoiceDirectorSection } from './components/sections/VoiceDirectorSection';
 import {
   SettingsSection,
   type IncomingChatGptDraft,
@@ -129,6 +156,12 @@ export default function App() {
   const [favoriteShayari, setFavoriteShayari] = useState<FavoriteShayariItem[]>([]);
   const [savedPersonas, setSavedPersonas] = useState<DesignedVoicePersona[]>([]);
   const [narrationProjects, setNarrationProjects] = useState<NarrationProjectItem[]>([]);
+  const [learningMemory, setLearningMemory] = useState<LearningMemoryState>(() =>
+    createDefaultLearningMemory()
+  );
+  const [customEmotions, setCustomEmotions] = useState<EmotionProfile[]>([]);
+  const [favoriteVoices, setFavoriteVoices] = useState<FavoriteVoiceEntry[]>([]);
+  const [directorHistory, setDirectorHistory] = useState<DirectorChatMessage[]>([]);
   const [downloads, setDownloads] = useState<RenderedDownloadItem[]>([]);
   const [saveNotice, setSaveNotice] = useState<string>('');
 
@@ -210,6 +243,22 @@ export default function App() {
     listNarrationProjectsLocal()
       .then((items) => setNarrationProjects(items))
       .catch(() => undefined);
+
+    loadLearningMemoryLocal()
+      .then((mem) => setLearningMemory(mem))
+      .catch(() => undefined);
+
+    listCustomEmotionsLocal()
+      .then((items) => setCustomEmotions(items))
+      .catch(() => undefined);
+
+    listFavoriteVoicesLocal()
+      .then((items) => setFavoriteVoices(items))
+      .catch(() => undefined);
+
+    listDirectorHistoryLocal()
+      .then((items) => setDirectorHistory(items))
+      .catch(() => undefined);
   }, []);
 
   // Auto-save active project to local IndexedDB after edits
@@ -237,6 +286,42 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     }));
   }, []);
+
+  const handleUpdateLearningMemory = useCallback(
+    async (updater: (prev: LearningMemoryState) => LearningMemoryState) => {
+      setLearningMemory((prev) => {
+        const next = updater(prev);
+        saveLearningMemoryLocal(next).catch(() => undefined);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleVoiceFeedback = useCallback(
+    (
+      tag: VoiceFeedbackTag,
+      meta: {
+        note?: string;
+        providerUsed?: AiProviderId;
+        voiceId?: string;
+        emotionId?: string;
+        contextLabel?: string;
+      }
+    ) => {
+      setLearningMemory((prev) => {
+        const next = applyFeedbackToLearningMemory(prev, tag, meta);
+        saveLearningMemoryLocal(next).catch(() => undefined);
+        return next;
+      });
+      showToast(
+        learningMemory.learningEnabled
+          ? `Feedback "${tag}" saved to local preferences`
+          : 'Learning is paused — feedback not applied'
+      );
+    },
+    [learningMemory.learningEnabled]
+  );
 
   const handleManualSaveProject = async () => {
     await saveProjectLocal(project);
@@ -461,6 +546,7 @@ export default function App() {
     hindi: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
+    { id: 'director', label: 'AI Voice Director', hindi: 'क्रिएटिव असिस्टेंट', icon: BrainCircuit },
     { id: 'ai-voice', label: 'AI Voice Studio', hindi: 'आवाज़ व वीडियो डब', icon: Sparkles },
     { id: 'shayari', label: 'Create Shayari', hindi: 'शायरी बनाएँ', icon: Wand2 },
     { id: 'voice', label: 'Generate Voice', hindi: 'आवाज़ स्टूडियो', icon: Mic2 },
@@ -488,11 +574,11 @@ export default function App() {
         <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-zinc-400">
           {(
             [
-              { id: 'ai-voice', label: 'AI Voice Studio' },
+              { id: 'director', label: 'AI Director' },
+              { id: 'ai-voice', label: 'Voice Studio' },
               { id: 'shayari', label: 'Shayari' },
               { id: 'create', label: 'Create Reel' },
               { id: 'projects', label: 'My Projects' },
-              { id: 'audio', label: 'My Audio' },
             ] as Array<{ id: DashboardSection; label: string }>
           ).map((nav) => (
             <button
@@ -619,12 +705,101 @@ export default function App() {
             </div>
           )}
 
+          {activeSection === 'director' && (
+            <VoiceDirectorSection
+              project={project}
+              serverStatus={serverStatus}
+              showHindiTips={preferences.showHindiTips}
+              learningMemory={learningMemory}
+              customEmotions={customEmotions}
+              favoriteVoices={favoriteVoices}
+              savedPersonas={savedPersonas}
+              directorHistory={directorHistory}
+              onUpdateProject={updateProject}
+              onUpdateLearningMemory={handleUpdateLearningMemory}
+              onResetLearningMemory={async () => {
+                const fresh = await resetLearningMemoryLocal();
+                setLearningMemory(fresh);
+                showToast('Learning memory reset');
+              }}
+              onExportLearningJson={async () => {
+                const json = await exportLearningMemoryJson();
+                const blob = new Blob([json], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `reelsuno-learning-memory-${new Date().toISOString().slice(0, 10)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                showToast('Exported learning memory JSON');
+              }}
+              onSaveCustomEmotion={async (profile) => {
+                await saveCustomEmotionLocal(profile);
+                if (firebaseConfigured && firebaseUser) {
+                  await syncCustomEmotionToCloud(profile).catch(() => undefined);
+                }
+                setCustomEmotions(await listCustomEmotionsLocal());
+                showToast(`Saved emotion "${profile.name}"`);
+              }}
+              onDeleteCustomEmotion={async (id) => {
+                await deleteCustomEmotionLocal(id);
+                setCustomEmotions(await listCustomEmotionsLocal());
+              }}
+              onSaveFavoriteVoice={async (entry) => {
+                await saveFavoriteVoiceLocal(entry);
+                if (firebaseConfigured && firebaseUser) {
+                  await syncFavoriteVoiceToCloud(entry).catch(() => undefined);
+                }
+                setFavoriteVoices(await listFavoriteVoicesLocal());
+                showToast(`Saved favourite voice "${entry.name}"`);
+              }}
+              onDeleteFavoriteVoice={async (id) => {
+                await deleteFavoriteVoiceLocal(id);
+                if (firebaseConfigured && firebaseUser) {
+                  await deleteFavoriteVoiceFromCloud(id).catch(() => undefined);
+                }
+                setFavoriteVoices(await listFavoriteVoicesLocal());
+              }}
+              onSavePersona={async (persona) => {
+                await saveVoicePersonaLocal(persona);
+                if (firebaseConfigured && firebaseUser) {
+                  await syncVoicePersonaToCloud(persona).catch(() => undefined);
+                }
+                setSavedPersonas(await listVoicePersonasLocal());
+                showToast(`Saved voice persona "${persona.name}"`);
+              }}
+              onSaveDirectorHistory={async (messages) => {
+                setDirectorHistory(messages);
+                await saveDirectorHistoryLocal(messages);
+              }}
+              onVoiceFeedback={handleVoiceFeedback}
+              onNavigateSection={(sec) => {
+                setIsPreviewPlaying(false);
+                setActiveSection(sec);
+              }}
+              onApplyTemplate={(templateId) => {
+                const preset = getReelTemplatePreset(templateId);
+                updateProject((prev) => ({
+                  ...prev,
+                  reelTemplate: templateId,
+                  globalEffect: preset.effect,
+                  globalTransition: preset.transition,
+                  subtitleStyle: { ...prev.subtitleStyle, ...preset.subtitleStyle },
+                }));
+                showToast(`Applied ${templateId} template`);
+              }}
+              onRefreshServerStatus={refreshServerStatus}
+            />
+          )}
+
           {activeSection === 'ai-voice' && (
             <AiVoiceStudioSection
               serverStatus={serverStatus}
               showHindiTips={preferences.showHindiTips}
               savedPersonas={savedPersonas}
               narrationProjects={narrationProjects}
+              learningEnabled={learningMemory.learningEnabled}
+              onVoiceFeedback={handleVoiceFeedback}
               onSavePersona={async (persona) => {
                 await saveVoicePersonaLocal(persona);
                 if (firebaseConfigured && firebaseUser) {

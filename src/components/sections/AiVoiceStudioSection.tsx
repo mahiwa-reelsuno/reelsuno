@@ -15,12 +15,14 @@ import {
   Wand2,
 } from 'lucide-react';
 import type {
+  AiProviderId,
   DesignedVoicePersona,
   NarrationProjectItem,
   SavedAudioItem,
   ServerCapabilityStatus,
   TtsModelId,
   VerifiedGeminiVoice,
+  VoiceFeedbackTag,
   VoiceGender,
   VoicePresetId,
   VoiceStyle,
@@ -36,6 +38,7 @@ import {
 } from '../../lib/voiceCatalog';
 import { measureAudioDurationSec } from '../../lib/audioMixer';
 import { downloadDataUrlAsMp3, downloadDataUrlAsWav } from '../../lib/audioDownload';
+import { VoiceFeedbackBar } from '../voice/VoiceFeedbackBar';
 import { VideoToVoicePanel } from './VideoToVoicePanel';
 
 interface AiVoiceStudioSectionProps {
@@ -60,6 +63,17 @@ interface AiVoiceStudioSectionProps {
     pitch: number;
     durationSec: number;
   }) => void;
+  learningEnabled?: boolean;
+  onVoiceFeedback?: (
+    tag: VoiceFeedbackTag,
+    meta: {
+      note?: string;
+      providerUsed?: AiProviderId;
+      voiceId?: string;
+      emotionId?: string;
+      contextLabel?: string;
+    }
+  ) => void;
 }
 
 const WAVEFORM_BARS = [
@@ -85,6 +99,8 @@ export const AiVoiceStudioSection: React.FC<AiVoiceStudioSectionProps> = ({
   onDeleteNarrationProject,
   onSaveAudioToLibrary,
   onSendAudioToReelCreator,
+  learningEnabled = true,
+  onVoiceFeedback,
 }) => {
   const mainAudioRef = useRef<HTMLAudioElement | null>(null);
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -1066,6 +1082,19 @@ export const AiVoiceStudioSection: React.FC<AiVoiceStudioSectionProps> = ({
                   <span>Use in Reel Creator</span>
                 </button>
               </div>
+              {onVoiceFeedback && (
+                <div className="pt-2">
+                  <VoiceFeedbackBar
+                    compact
+                    onSubmitFeedback={onVoiceFeedback}
+                    providerUsed="gemini"
+                    voiceId={useCustomPersona ? designBaseVoice : selectedVoiceId}
+                    emotionId={selectedStyle.toLowerCase()}
+                    contextLabel={`AI Voice Studio: ${audioLabel || 'Generated voice'}`}
+                    learningEnabled={learningEnabled}
+                  />
+                </div>
+              )}
             </div>
           )}
 

@@ -96,6 +96,37 @@ service cloud.firestore {
         && request.resource.data.updatedAt.size() <= 64;
     }
 
+    // Strict owner-only access for saved Favourite Voices metadata (no private audio blobs)
+    match /users/{userId}/favoriteVoices/{voiceEntryId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['ownerId', 'name', 'baseGeminiVoice', 'createdAt'])
+        && request.resource.data.ownerId == userId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.baseGeminiVoice is string
+        && request.resource.data.baseGeminiVoice.size() <= 30
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdAt.size() <= 64;
+    }
+
+    // Strict owner-only access for custom Emotion Director profiles
+    match /users/{userId}/customEmotionProfiles/{profileId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['ownerId', 'name', 'intensity', 'updatedAt'])
+        && request.resource.data.ownerId == userId
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.intensity is number
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;

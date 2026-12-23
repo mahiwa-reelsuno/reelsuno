@@ -10,6 +10,18 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import { GoogleGenAI } from '@google/genai';
+import {
+  buildServerLocalCommandFallback,
+  callGeminiJson,
+  callOpenAiJson,
+  getOpenAiConfig,
+  parseLooseJsonObject,
+  sanitizeCharacteristics,
+  sanitizeDirectorActions,
+  VALID_EMOTION_IDS,
+  type ServerAiProviderId,
+  type ServerProviderMode,
+} from './server/providers';
 
 const execFileAsync = promisify(execFile);
 
@@ -362,6 +374,7 @@ const uploadMiddleware = multer({
   storage: uploadStorage,
   limits: {
     fileSize: MAX_VIDEO_UPLOAD_BYTES,
+    fieldSize: 32 * 1024 * 1024,
     files: 3,
   },
   fileFilter: (_req, file, cb) => {
@@ -379,7 +392,11 @@ const uploadMiddleware = multer({
       return;
     }
 
-    if (file.fieldname === 'voiceAudio' || file.fieldname === 'musicAudio') {
+    if (
+      file.fieldname === 'voiceAudio' ||
+      file.fieldname === 'musicAudio' ||
+      file.fieldname === 'music'
+    ) {
       const okMime =
         file.mimetype.startsWith('audio/') ||
         file.mimetype === 'application/octet-stream' ||
@@ -821,20 +838,117 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, service: 'reelsuno-api' });
   });
 
+  // Track honest provider health & last-used timestamps (in-memory only)
+  const providerHealthRuntime: Record<
+    ServerAiProviderId,
+    { lastSuccessAt?: string; lastError?: string; quotaLimited?: boolean }
+  > = {
+    gemini: {},
+    openai: {},
+    local: { lastSuccessAt: new Date().toISOString() },
+  };
+
+  function recordProviderSuccess(id: ServerAiProviderId): void {
+    providerHealthRuntime[id] = {
+      lastSuccessAt: new Date().toISOString(),
+      lastError: undefined,
+      quotaLimited: false,
+    };
+  }
+
+  function recordProviderFailure(id: ServerAiProviderId, errMsg: string, quotaLimited = false): void {
+    providerHealthRuntime[id] = {
+      ...providerHealthRuntime[id],
+      lastError: errMsg.slice(0, 220),
+      quotaLimited,
+    };
+  }
+
   // Honest Server Capabilities Status Endpoint (never exposes secrets)
   app.get('/api/status', (_req: Request, res: Response) => {
     const geminiReady = Boolean(getGeminiClients());
+    const openAiCfg = getOpenAiConfig();
     const pexelsReady = isRealSecret(process.env.PEXELS_API_KEY);
     const chatgptSecretConfigured = isRealSecret(process.env.CHATGPT_WEBHOOK_SECRET);
+
+    const providers = [
+      {
+        id: 'gemini',
+        label: 'Google Gemini',
+        configured: geminiReady,
+        available: geminiReady && !providerHealthRuntime.gemini.quotaLimited,
+        tierNote: 'Primary video, Shayari, Hindi TTS & Director reasoning',
+        statusMessage: geminiReady
+          ? providerHealthRuntime.gemini.quotaLimited
+            ? 'Quota limit reached recently — try alternate model or wait for reset.'
+            : 'Configured on server (GEMINI_API_KEY).'
+          : 'GEMINI_API_KEY is not configured on the server.',
+        lastSuccessAt: providerHealthRuntime.gemini.lastSuccessAt,
+        lastError: providerHealthRuntime.gemini.lastError,
+        quotaLimited: Boolean(providerHealthRuntime.gemini.quotaLimited),
+        capabilities: {
+          commands: geminiReady,
+          scripts: geminiReady,
+          videoAnalysis: geminiReady,
+          hindiTts: geminiReady,
+          voiceCreationApi: false,
+          voiceRemixApi: false,
+        },
+      },
+      {
+        id: 'openai',
+        label: 'OpenAI / GPT (Optional)',
+        configured: openAiCfg.configured,
+        available: openAiCfg.configured && !providerHealthRuntime.openai.quotaLimited,
+        tierNote: `Optional script & Director reasoning (${openAiCfg.model})`,
+        statusMessage: openAiCfg.configured
+          ? 'Configured on server (OPENAI_API_KEY).'
+          : 'Not configured. Set OPENAI_API_KEY on the server to enable optional GPT scripts/commands.',
+        lastSuccessAt: providerHealthRuntime.openai.lastSuccessAt,
+        lastError: providerHealthRuntime.openai.lastError,
+        quotaLimited: Boolean(providerHealthRuntime.openai.quotaLimited),
+        capabilities: {
+          commands: openAiCfg.configured,
+          scripts: openAiCfg.configured,
+          videoAnalysis: false,
+          hindiTts: false,
+          voiceCreationApi: false,
+          voiceRemixApi: false,
+        },
+      },
+      {
+        id: 'local',
+        label: 'Local Assistant (Offline)',
+        configured: true,
+        available: true,
+        tierNote: 'Zero-cloud command parser, dictionary & browser speech',
+        statusMessage: 'Always available inside your browser — no API quota required.',
+        lastSuccessAt: providerHealthRuntime.local.lastSuccessAt,
+        capabilities: {
+          commands: true,
+          scripts: false,
+          videoAnalysis: false,
+          hindiTts: true,
+          voiceCreationApi: false,
+          voiceRemixApi: false,
+        },
+      },
+    ];
 
     res.json({
       geminiConfigured: geminiReady,
       ttsConfigured: geminiReady,
+      openaiConfigured: openAiCfg.configured,
+      openaiModel: openAiCfg.model,
+      // Explicitly honest: @google/genai 2.4.0 on this key requires a verified base voice name in speech_config
+      geminiVoicesApiAvailable: false,
+      voiceRemixAvailable: false,
       mp3EncoderAvailable,
       ffmpegVideoAvailable,
       ffprobeAvailable,
       maxVideoUploadMb: MAX_VIDEO_UPLOAD_MB,
       ttsModels: [...ALLOWED_TTS_MODELS],
+      providers,
       imageSearchConfigured: pexelsReady,
       chatgptEndpointReady: true,
       chatgptSecretConfigured,
@@ -2051,6 +2165,773 @@ async function startServer(): Promise<void> {
     }
     res.json({ ok: true });
   });
+
+  // ══════════════════════════════════════════════════════════════
+  //  REELSUNO AI VOICE DIRECTOR & MULTI-AI PROVIDER ROUTER
+  // ══════════════════════════════════════════════════════════════
+
+  app.post('/api/director/command', async (req: Request, res: Response) => {
+    const message = sanitizeString(req.body?.message, 1200);
+    if (!message) {
+      res.status(400).json({ error: 'Please type or speak a Hindi, Hinglish, or English command.' });
+      return;
+    }
+
+    const rawMode = sanitizeString(req.body?.providerMode, 20);
+    const providerMode: ServerProviderMode =
+      rawMode === 'gemini' || rawMode === 'openai' || rawMode === 'local' ? rawMode : 'auto';
+    const currentStateSummary = sanitizeString(req.body?.currentStateSummary, 600);
+    const learningHints = Array.isArray(req.body?.learningHints)
+      ? req.body.learningHints.slice(0, 8).map((h: unknown) => sanitizeString(h, 120)).filter(Boolean)
+      : [];
+
+    if (providerMode === 'local') {
+      const localRes = buildServerLocalCommandFallback(message);
+      recordProviderSuccess('local');
+      res.json({
+        providerUsed: 'local',
+        modelUsed: 'local-rule-parser',
+        reply: localRes.reply,
+        actions: localRes.actions,
+      });
+      return;
+    }
+
+    const geminiClients = getGeminiClients();
+    const openAiCfg = getOpenAiConfig();
+
+    const systemPrompt = `You are "ReelSuno AI Voice Director", a warm Hindi/Hinglish creative video and voice director inside ReelSuno.
+Translate the user's natural Hindi/Hinglish/English instruction into REAL allowlisted app actions.
+Respond with ONLY a raw JSON object matching this exact schema:
+{
+  "reply": "Short friendly Hinglish/English response explaining exact changes prepared (1-3 sentences).",
+  "actions": [
+    { "type": "<action_type>", "label": "Short description", "params": { ... } }
+  ],
+  "scriptSuggestion": "Optional improved Hindi/Hinglish Shayari or narration only if user asked to write/improve text."
+}
+
+Allowed action types & params:
+- set_voice_gender: { gender: "Male" | "Female" }
+- select_voice: { voiceId: one of ["male-deep","male-romantic","male-emotional","male-sad","male-powerful","male-storytelling","male-natural","female-sweet","female-romantic","female-emotional","female-sad","female-soft","female-storytelling","female-natural"] }
+- set_emotion: { emotionId: one of ["deep-sadness","heartbreak","romantic","soft-romantic","emotional-storytelling","happiness","nostalgia","attitude","confidence","motivation","suspense","horror","devotional","calm-meditation","sweet-female-narration","warm-male-narration","cinematic-trailer","natural-conversational","whispering","dramatic-dialogue"] }
+- adjust_voice_trait: { trait: "softness"|"sweetness"|"depth"|"warmth"|"naturalness"|"expressiveness"|"pauseTiming"|"intensity", delta: -30..30 }
+- set_speed: { speed: 0.75..1.35 }
+- set_pitch: { pitch: -4..4 }
+- toggle_remove_original_audio: { remove: true|false }
+- set_music_below_voice: { volume: 10..40, autoDuck: true }
+- save_favorite_voice: {}
+- reuse_last_voice: {}
+- apply_reel_template: { templateId: "Romantic"|"Sad"|"Royal"|"Cinematic" }
+- set_reel_duration: { duration: 30|45|60 }
+- set_music_category: { category: "Romantic"|"Sad"|"Emotional"|"Motivational"|"Piano"|"Lo-fi" }
+- update_shayari_text: { text: "..." }
+- trigger_video_analysis: {}
+- trigger_scene_narration: {}
+- read_local_tts: {}
+- navigate_section: { section: "ai-voice"|"create"|"shayari"|"voice"|"projects"|"audio"|"settings"|"director" }
+
+Honesty rules: Never claim you trained a new neural voice model or created a remote cloned voice ID. Never claim certainty about hidden internal feelings of people in videos.`;
+
+    const userPrompt = `CURRENT APP STATE: ${currentStateSummary || 'Default studio state'}
+USER PREFERENCES (local learning): ${learningHints.join('; ') || 'None yet'}
+USER COMMAND: ${message}`;
+
+    const tryOpenAi = async () => {
+      const result = await callOpenAiJson(systemPrompt, userPrompt);
+      const parsed = parseLooseJsonObject<{
+        reply?: string;
+        actions?: unknown;
+        scriptSuggestion?: string;
+      }>(result.text);
+      recordProviderSuccess('openai');
+      return {
+        providerUsed: 'openai' as const,
+        modelUsed: result.model,
+        reply: sanitizeString(parsed?.reply || result.text, 600),
+        actions: sanitizeDirectorActions(parsed?.actions),
+        scriptSuggestion: parsed?.scriptSuggestion ? sanitizeString(parsed.scriptSuggestion, 1600) : undefined,
+      };
+    };
+
+    const tryGemini = async () => {
+      if (!geminiClients) throw new Error('GEMINI_API_KEY is not configured on the server.');
+      const result = await callGeminiJson(geminiClients.ai, systemPrompt, userPrompt);
+      const parsed = parseLooseJsonObject<{
+        reply?: string;
+        actions?: unknown;
+        scriptSuggestion?: string;
+      }>(result.text);
+      recordProviderSuccess('gemini');
+      return {
+        providerUsed: 'gemini' as const,
+        modelUsed: result.model,
+        reply: sanitizeString(parsed?.reply || result.text, 600),
+        actions: sanitizeDirectorActions(parsed?.actions),
+        scriptSuggestion: parsed?.scriptSuggestion ? sanitizeString(parsed.scriptSuggestion, 1600) : undefined,
+      };
+    };
+
+    // Strict mode: OpenAI only (never silently fall back to another paid provider)
+    if (providerMode === 'openai') {
+      if (!openAiCfg.configured) {
+        res.status(503).json({
+          error:
+            'OpenAI / GPT is not configured on the server (OPENAI_API_KEY missing). Switch to Automatic, Gemini, or Local Assistant.',
+        });
+        return;
+      }
+      try {
+        res.json(await tryOpenAi());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'OpenAI request failed.';
+        recordProviderFailure('openai', msg, /429|quota/i.test(msg));
+        res.status(/429|quota/i.test(msg) ? 429 : 502).json({ error: msg });
+      }
+      return;
+    }
+
+    // Strict mode: Gemini only
+    if (providerMode === 'gemini') {
+      if (!geminiClients) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured on the server. Switch to Local Assistant.',
+        });
+        return;
+      }
+      try {
+        res.json(await tryGemini());
+      } catch (err) {
+        const formatted = formatGeminiError(err, 'gemini-helium', 'Director command failed');
+        recordProviderFailure('gemini', formatted.message, formatted.status === 429);
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+      return;
+    }
+
+    // Automatic mode: prefers Gemini (configured primary), falls back cleanly to zero-cloud Local Assistant on error/quota (never silently switches to a separate paid OpenAI key!)
+    if (geminiClients) {
+      try {
+        res.json(await tryGemini());
+        return;
+      } catch (err) {
+        const formatted = formatGeminiError(err, 'gemini-helium', 'Gemini Director unavailable');
+        recordProviderFailure('gemini', formatted.message, formatted.status === 429);
+        const localRes = buildServerLocalCommandFallback(message);
+        recordProviderSuccess('local');
+        res.json({
+          providerUsed: 'local',
+          modelUsed: 'local-rule-parser',
+          fallbackReason: `Gemini failed (${formatted.message}). Fell back to free Local Assistant (no paid provider switch).`,
+          quotaWarning: formatted.status === 429 ? formatted.message : undefined,
+          reply: localRes.reply,
+          actions: localRes.actions,
+        });
+        return;
+      }
+    }
+
+    // No Gemini key configured -> zero-cloud Local Assistant fallback
+    const localRes = buildServerLocalCommandFallback(message);
+    recordProviderSuccess('local');
+    res.json({
+      providerUsed: 'local',
+      modelUsed: 'local-rule-parser',
+      fallbackReason: 'GEMINI_API_KEY is not configured on the server. Used free Local Assistant.',
+      reply: localRes.reply,
+      actions: localRes.actions,
+    });
+  });
+
+  app.post('/api/director/design-voice', async (req: Request, res: Response) => {
+    const description = sanitizeString(req.body?.description, 700);
+    if (!description) {
+      res.status(400).json({ error: 'Describe the voice style you want in Hindi, Hinglish, or English.' });
+      return;
+    }
+
+    const rawMode = sanitizeString(req.body?.providerMode, 20);
+    const providerMode: ServerProviderMode =
+      rawMode === 'gemini' || rawMode === 'openai' || rawMode === 'local' ? rawMode : 'auto';
+
+    // Honest deterministic baseline if local or no key
+    const buildLocalDesign = () => {
+      const lower = description.toLowerCase();
+      const isFemale = /female|ladki|mahila|girl|woman|sweet|madhur|कोमल|मधुर|महिला|लड़की/.test(lower);
+      const isSad = /sad|dard|heartbreak|emotional|रोने|दर्द|उदास/.test(lower);
+      const isDeep = /deep|bhaari|heavy|gambhir|गहरी|भारी/.test(lower);
+      const isSoft = /soft|komal|gentle|calm|whisper|कोमल|शांत/.test(lower);
+      const isSweet = /sweet|madhur|meethi|मधुर|मीठी/.test(lower);
+
+      const baseGeminiVoice: VerifiedVoice = isFemale
+        ? isSweet
+          ? 'Aoede'
+          : isSoft
+            ? 'Zephyr'
+            : isSad
+              ? 'Kore'
+              : 'Callirrhoe'
+        : isDeep
+          ? 'Orus'
+          : isSad
+            ? 'Charon'
+            : /power|attitude|story/.test(lower)
+              ? 'Fenrir'
+              : 'Puck';
+
+      const characteristics = {
+        sweetness: isSweet ? 90 : isFemale ? 76 : 48,
+        warmth: isSoft || isSweet ? 88 : 74,
+        depth: isDeep ? 90 : isFemale ? 45 : 74,
+        naturalness: 88,
+        clarity: 90,
+        softness: isSoft ? 90 : isDeep ? 52 : 68,
+        expressiveness: isSad ? 88 : 74,
+        regionalPronunciation: /urdu|lucknow|ghazal|shayari/.test(lower) ? 'lucknow-urdu' : 'standard-hindi',
+        emotionalActing: isSad ? 88 : 76,
+      };
+
+      return {
+        name: isFemale ? 'Madhur Emotional Voice' : isDeep ? 'Gehri Story Voice' : 'Natural Hindi Voice',
+        gender: isFemale ? 'Female' : 'Male',
+        baseGeminiVoice,
+        recommendedEmotionId: isSad ? 'deep-sadness' : isSweet ? 'sweet-female-narration' : isSoft ? 'soft-romantic' : 'emotional-storytelling',
+        styleDescription: description.slice(0, 320),
+        characteristics,
+        providerUsed: 'local' as const,
+        modelUsed: 'local-voice-mapper',
+        creationMode: 'reusable_profile' as const,
+        honestyNote:
+          'This API key uses Gemini prebuilt base voices (no remote voice-creation or remix endpoint is available). Saved as a reusable direction profile paired with a verified base voice.',
+      };
+    };
+
+    if (providerMode === 'local') {
+      res.json(buildLocalDesign());
+      return;
+    }
+
+    const systemPrompt = `You are a Hindi Voice Design Architect for ReelSuno.
+Convert a natural-language Hindi/Hinglish/English voice request into a structured JSON voice direction profile using ONLY one of these verified base Gemini voices:
+Male: Orus (deep warm), Charon (emotional sad), Fenrir (powerful storyteller), Puck (natural conversational)
+Female: Aoede (sweet bright), Zephyr (soft gentle romantic), Kore (deep emotional), Callirrhoe (natural storytelling)
+
+Return ONLY a raw JSON object:
+{
+  "name": "Short evocative persona name (2-4 words)",
+  "gender": "Male" | "Female",
+  "baseGeminiVoice": "Orus|Charon|Fenrir|Puck|Aoede|Zephyr|Kore|Callirrhoe",
+  "recommendedEmotionId": "one of the 20 emotion IDs",
+  "styleDescription": "Concise actionable English TTS delivery instruction capturing tone, breath, warmth, Indian Hindi diction, and emotion (max 280 chars).",
+  "characteristics": {
+    "sweetness": 0-100,
+    "warmth": 0-100,
+    "depth": 0-100,
+    "naturalness": 0-100,
+    "clarity": 0-100,
+    "softness": 0-100,
+    "expressiveness": 0-100,
+    "regionalPronunciation": "standard-hindi|lucknow-urdu|hinglish-urban|soft-north-indian|english-indian",
+    "emotionalActing": 0-100
+  }
+}`;
+
+    const geminiClients = getGeminiClients();
+    const openAiCfg = getOpenAiConfig();
+
+    const finishPayload = (
+      rawText: string,
+      providerUsed: ServerAiProviderId,
+      modelUsed: string
+    ) => {
+      const parsed = parseLooseJsonObject<{
+        name?: string;
+        gender?: string;
+        baseGeminiVoice?: string;
+        recommendedEmotionId?: string;
+        styleDescription?: string;
+        characteristics?: unknown;
+      }>(rawText);
+
+      const gender = parsed?.gender === 'Female' ? 'Female' : parsed?.gender === 'Male' ? 'Male' : buildLocalDesign().gender;
+      const fallbackBase: VerifiedVoice = gender === 'Female' ? 'Aoede' : 'Orus';
+      const baseGeminiVoice = resolveVerifiedVoice(parsed?.baseGeminiVoice, fallbackBase);
+      const emotionCandidate = sanitizeString(parsed?.recommendedEmotionId, 40);
+      const recommendedEmotionId = VALID_EMOTION_IDS.has(emotionCandidate)
+        ? emotionCandidate
+        : gender === 'Female'
+          ? 'sweet-female-narration'
+          : 'warm-male-narration';
+
+      return {
+        name: sanitizeString(parsed?.name || 'Custom Hindi Persona', 60),
+        gender,
+        baseGeminiVoice,
+        recommendedEmotionId,
+        styleDescription: sanitizeString(parsed?.styleDescription || description, 380),
+        characteristics: sanitizeCharacteristics(parsed?.characteristics),
+        providerUsed,
+        modelUsed,
+        creationMode: 'reusable_profile' as const,
+        honestyNote:
+          'Reusable profile paired with a verified base voice. This API version does not create or train a new remote voice ID.',
+      };
+    };
+
+    try {
+      if (providerMode === 'openai') {
+        if (!openAiCfg.configured) {
+          res.status(503).json({ error: 'OPENAI_API_KEY is not configured on the server.' });
+          return;
+        }
+        const result = await callOpenAiJson(systemPrompt, description);
+        recordProviderSuccess('openai');
+        res.json(finishPayload(result.text, 'openai', result.model));
+        return;
+      }
+
+      if (geminiClients) {
+        const result = await callGeminiJson(geminiClients.ai, systemPrompt, description);
+        recordProviderSuccess('gemini');
+        res.json(finishPayload(result.text, 'gemini', result.model));
+        return;
+      }
+
+      res.json({
+        ...buildLocalDesign(),
+        fallbackReason: 'GEMINI_API_KEY not configured on server; used local rule-based voice mapper.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Voice design request failed.';
+      res.json({
+        ...buildLocalDesign(),
+        fallbackReason: `Cloud provider failed (${msg}). Used local voice mapper instead.`,
+      });
+    }
+  });
+
+  app.post('/api/director/scene-script', async (req: Request, res: Response) => {
+    const rawScenes = Array.isArray(req.body?.scenes) ? req.body.scenes.slice(0, 8) : [];
+    const summary = sanitizeString(req.body?.analysisSummary, 800);
+    const language = req.body?.language === 'english' ? 'english' : req.body?.language === 'hinglish' ? 'hinglish' : 'hindi';
+    const userIdea = sanitizeString(req.body?.userIdea, 400);
+    const learningHints = Array.isArray(req.body?.learningHints)
+      ? req.body.learningHints.slice(0, 6).map((h: unknown) => sanitizeString(h, 120)).filter(Boolean)
+      : [];
+    const rawMode = sanitizeString(req.body?.providerMode, 20);
+    const providerMode: ServerProviderMode =
+      rawMode === 'gemini' || rawMode === 'openai' || rawMode === 'local' ? rawMode : 'auto';
+
+    if (rawScenes.length === 0) {
+      res.status(400).json({ error: 'Analyze a video first so scene markers are available.' });
+      return;
+    }
+
+    const sanitizedScenes = rawScenes.map((s: Record<string, unknown>, idx: number) => ({
+      index: idx + 1,
+      startSec: Math.max(0, Number(s.startSec ?? 0)),
+      endSec: Math.max(0.5, Number(s.endSec ?? 3)),
+      label: sanitizeString(s.label || `Scene ${idx + 1}`, 80),
+      description: sanitizeString(s.description || 'Visual segment', 260),
+    }));
+
+    const scriptLangLabel =
+      language === 'english'
+        ? 'Natural Indian English'
+        : language === 'hinglish'
+          ? 'Natural Hinglish (Roman script)'
+          : 'Natural Hindi (Devanagari script)';
+
+    const systemPrompt = `You are ReelSuno AI Voice Director writing grounded scene-by-scene narration.
+Rules:
+1. Stay strictly grounded in the visible scene descriptions — do NOT invent hidden private feelings or claim certainty about internal emotions of real people.
+2. Keep each scene's narration length realistic (~2.1 spoken words per second of scene duration).
+3. Vary emotion and intensity across scenes for natural storytelling arc (not uniform intensity on every line).
+4. Language: ${scriptLangLabel}.
+Return ONLY a raw JSON object:
+{
+  "recommendedGender": "Male" | "Female",
+  "recommendedVoiceId": "one of the 14 ReelSuno voice IDs",
+  "overallNote": "Short director note",
+  "scenes": [
+    {
+      "sceneIndex": 1,
+      "narrationText": "...",
+      "emotionId": "one of the 20 emotion IDs",
+      "intensity": 15-98,
+      "deliveryInstruction": "Short acting instruction for this specific scene"
+    }
+  ]
+}`;
+
+    const userPrompt = `VIDEO SUMMARY: ${summary || 'Short vertical video'}
+USER DIRECTION: ${userIdea || 'Heartfelt engaging storytelling matching the visuals.'}
+USER PREFERENCES: ${learningHints.join('; ') || 'Natural human phrasing.'}
+SCENES:\n${sanitizedScenes.map((s: { index: number; startSec: number; endSec: number; label: string; description: string }) => `${s.index}. [${s.startSec.toFixed(1)}s - ${s.endSec.toFixed(1)}s] ${s.label}: ${s.description}`).join('\n')}`;
+
+    const geminiClients = getGeminiClients();
+    const openAiCfg = getOpenAiConfig();
+
+    const execute = async () => {
+      if (providerMode === 'openai') {
+        if (!openAiCfg.configured) throw new Error('OPENAI_API_KEY is not configured on the server.');
+        const result = await callOpenAiJson(systemPrompt, userPrompt);
+        recordProviderSuccess('openai');
+        return { ...result, providerUsed: 'openai' as const };
+      }
+      if (!geminiClients) {
+        throw new Error('GEMINI_API_KEY is not configured on the server.');
+      }
+      const result = await callGeminiJson(geminiClients.ai, systemPrompt, userPrompt);
+      recordProviderSuccess('gemini');
+      return { ...result, providerUsed: 'gemini' as const };
+    };
+
+    try {
+      const result = await execute();
+      const parsed = parseLooseJsonObject<{
+        recommendedGender?: string;
+        recommendedVoiceId?: string;
+        overallNote?: string;
+        scenes?: Array<{
+          sceneIndex?: number;
+          narrationText?: string;
+          emotionId?: string;
+          intensity?: number;
+          deliveryInstruction?: string;
+        }>;
+      }>(result.text);
+
+      const scenesOut = sanitizedScenes.map((s: { index: number; startSec: number; endSec: number; label: string; description: string }, idx: number) => {
+        const match = parsed?.scenes?.find((x) => Number(x.sceneIndex) === s.index) || parsed?.scenes?.[idx];
+        const em = sanitizeString(match?.emotionId || 'emotional-storytelling', 40);
+        return {
+          id: `scene-${s.index}`,
+          startSec: s.startSec,
+          endSec: s.endSec,
+          sceneLabel: s.label,
+          visualContext: s.description,
+          narrationText: sanitizeString(match?.narrationText || s.description, 420),
+          emotionId: VALID_EMOTION_IDS.has(em) ? em : 'emotional-storytelling',
+          intensity: Math.max(15, Math.min(100, Math.round(Number(match?.intensity ?? 70)))),
+          deliveryInstruction: sanitizeString(match?.deliveryInstruction || 'Natural expressive delivery', 200),
+          approved: true,
+        };
+      });
+
+      res.json({
+        providerUsed: result.providerUsed,
+        modelUsed: result.model,
+        recommendedGender: parsed?.recommendedGender === 'Female' ? 'Female' : 'Male',
+        recommendedVoiceId: sanitizeString(parsed?.recommendedVoiceId || 'male-storytelling', 40),
+        overallNote: sanitizeString(parsed?.overallNote || 'Scene-wise narration prepared.', 260),
+        scenes: scenesOut,
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err, 'scene-script', 'Scene narration generation failed');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Sequential multi-scene TTS generation (max 8 scenes, consistent speaker, immediate abort on 429)
+  app.post('/api/ai/tts-multi-scene', async (req: Request, res: Response) => {
+    const clients = getGeminiClients();
+    if (!clients) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const rawScenes = Array.isArray(req.body?.scenes) ? req.body.scenes.slice(0, 8) : [];
+    if (rawScenes.length === 0) {
+      res.status(400).json({ error: 'Provide at least one scene with narration text.' });
+      return;
+    }
+
+    const preset = resolveVoicePreset(req.body?.voiceId, req.body?.gender, req.body?.style);
+    const customVoicePrompt = sanitizeString(req.body?.customVoicePrompt, 420);
+    const selectedVoice: VerifiedVoice = customVoicePrompt
+      ? resolveVerifiedVoice(req.body?.baseGeminiVoice, preset.geminiVoice)
+      : preset.geminiVoice;
+    const requestedModel = resolveTtsModel(req.body?.model);
+    const languageCode: 'hi-IN' | 'en-IN' = req.body?.languageHint === 'en-IN' ? 'en-IN' : 'hi-IN';
+
+    const generatedClips: Array<{
+      id: string;
+      startSec: number;
+      endSec: number;
+      audioDataUrl: string;
+      durationSec: number;
+      voiceUsed: string;
+    }> = [];
+
+    for (let i = 0; i < rawScenes.length; i += 1) {
+      const sc = rawScenes[i] as Record<string, unknown>;
+      const text = sanitizeString(sc.narrationText, 900);
+      if (!text) continue;
+      const startSec = Math.max(0, Number(sc.startSec ?? 0));
+      const endSec = Math.max(startSec + 0.5, Number(sc.endSec ?? startSec + 3));
+      const intensity = Math.max(15, Math.min(100, Number(sc.intensity ?? 72)));
+      const deliveryInstruction = sanitizeString(sc.deliveryInstruction, 260);
+      const emotionId = sanitizeString(sc.emotionId, 40);
+
+      const stylePrompt = [
+        customVoicePrompt ? `Voice persona: ${customVoicePrompt}.` : `${preset.styleInstruction}.`,
+        emotionId ? `Emotion: ${emotionId.replace(/-/g, ' ')}.` : '',
+        `Intensity: ${intensity}/100.`,
+        deliveryInstruction,
+        languageCode === 'en-IN'
+          ? 'Use natural Indian English pronunciation.'
+          : 'Use natural Indian Hindi pronunciation.',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      try {
+        const interaction = await callWithRetry(() =>
+          clients.audioAi.interactions.create({
+            model: requestedModel,
+            input: [
+              {
+                type: 'text',
+                text,
+                annotations: [{ type: 'speech_metadata', style: stylePrompt }],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [{ language: languageCode, voice: selectedVoice }],
+            },
+            store: false,
+          })
+        );
+
+        const audioData = interaction.output_audio?.data;
+        if (!audioData) {
+          res.status(502).json({
+            error: `Scene ${i + 1} did not return audio.`,
+            partialClips: generatedClips,
+          });
+          return;
+        }
+        const wavBuffer = Buffer.from(audioData, 'base64');
+        if (!isValidWavBuffer(wavBuffer)) {
+          res.status(502).json({
+            error: `Scene ${i + 1} returned invalid WAV audio.`,
+            partialClips: generatedClips,
+          });
+          return;
+        }
+
+        // Quick WAV duration estimate from byte rate header if available
+        let durSec = 0;
+        if (wavBuffer.length > 44) {
+          const byteRate = wavBuffer.readUInt32LE(28);
+          if (byteRate > 0) durSec = Number(((wavBuffer.length - 44) / byteRate).toFixed(2));
+        }
+
+        generatedClips.push({
+          id: sanitizeString(sc.id || `scene-${i + 1}`, 40),
+          startSec,
+          endSec,
+          audioDataUrl: `data:audio/wav;base64,${wavBuffer.toString('base64')}`,
+          durationSec: durSec,
+          voiceUsed: selectedVoice,
+        });
+      } catch (err) {
+        const formatted = formatGeminiError(err, requestedModel, `Scene ${i + 1} TTS failed`);
+        recordProviderFailure('gemini', formatted.message, formatted.status === 429);
+        res.status(formatted.status).json({
+          error: formatted.message,
+          partialClips: generatedClips,
+        });
+        return;
+      }
+    }
+
+    recordProviderSuccess('gemini');
+    res.json({
+      providerUsed: 'gemini',
+      modelUsed: requestedModel,
+      voiceUsed: selectedVoice,
+      clips: generatedClips,
+    });
+  });
+
+  // Render uploaded video with multiple scene-timed AI narration clips (removes original audio by default)
+  app.post(
+    '/api/video/scene-voiceover-render',
+    uploadMiddleware.fields([
+      { name: 'video', maxCount: 1 },
+      { name: 'music', maxCount: 1 },
+    ]),
+    async (req: Request, res: Response) => {
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const videoFile = files?.video?.[0];
+      const musicFile = files?.music?.[0];
+      const tmpDir = fs.mkdtempSync(path.join(UPLOAD_TMP_DIR, 'scene-render-'));
+
+      try {
+        if (!ffmpegVideoAvailable || !ffprobeAvailable) {
+          res.status(503).json({
+            error: 'Server-side FFmpeg video rendering is not available on this host.',
+          });
+          return;
+        }
+        if (!videoFile) {
+          res.status(400).json({ error: 'Please upload the source video file.' });
+          return;
+        }
+
+        let sceneClips: Array<{ startSec: number; audioDataUrl: string }> = [];
+        try {
+          const parsed = JSON.parse(String(req.body?.sceneClipsJson || '[]'));
+          if (Array.isArray(parsed)) {
+            sceneClips = parsed
+              .slice(0, 8)
+              .map((c) => ({
+                startSec: Math.max(0, Number(c?.startSec ?? 0)),
+                audioDataUrl: typeof c?.audioDataUrl === 'string' ? c.audioDataUrl : '',
+              }))
+              .filter((c) => c.audioDataUrl.startsWith('data:audio/'));
+          }
+        } catch {
+          res.status(400).json({ error: 'Invalid sceneClipsJson payload.' });
+          return;
+        }
+
+        if (sceneClips.length === 0) {
+          res.status(400).json({ error: 'Generate at least one scene voiceover clip before rendering.' });
+          return;
+        }
+
+        const removeOriginalAudio = String(req.body?.removeOriginalAudio ?? 'true') !== 'false';
+        const voiceVolume = Math.max(0, Math.min(2, Number(req.body?.voiceVolume ?? 1.0)));
+        const musicVolume = Math.max(0, Math.min(1, Number(req.body?.musicVolume ?? 0.18)));
+
+        const videoProbe = await probeMediaFile(videoFile.path);
+        const targetDuration = Math.max(0.5, videoProbe.durationSec || 5);
+
+        const clipPaths: Array<{ filePath: string; startMs: number }> = [];
+        for (let i = 0; i < sceneClips.length; i += 1) {
+          const raw = sceneClips[i].audioDataUrl;
+          const b64Idx = raw.indexOf('base64,');
+          if (b64Idx === -1) continue;
+          const buf = Buffer.from(raw.slice(b64Idx + 7), 'base64');
+          if (!buf.length) continue;
+          const p = path.join(tmpDir, `scene_${i}.wav`);
+          fs.writeFileSync(p, buf);
+          clipPaths.push({ filePath: p, startMs: Math.round(sceneClips[i].startSec * 1000) });
+        }
+
+        if (clipPaths.length === 0) {
+          res.status(400).json({ error: 'Could not decode any scene voiceover audio clips.' });
+          return;
+        }
+
+        const args: string[] = ['-y', '-i', videoFile.path];
+        for (const c of clipPaths) {
+          args.push('-i', c.filePath);
+        }
+        const hasMusic = Boolean(musicFile);
+        const musicInputIdx = 1 + clipPaths.length;
+        if (hasMusic && musicFile) {
+          args.push('-stream_loop', '-1', '-i', musicFile.path);
+        }
+
+        const filterParts: string[] = [];
+        const voiceLabels: string[] = [];
+        clipPaths.forEach((c, idx) => {
+          const inputIdx = 1 + idx;
+          const label = `sc${idx}`;
+          filterParts.push(
+            `[${inputIdx}:a]adelay=${c.startMs}|${c.startMs},volume=${voiceVolume.toFixed(2)}[${label}]`
+          );
+          voiceLabels.push(`[${label}]`);
+        });
+
+        filterParts.push(
+          `${voiceLabels.join('')}amix=inputs=${voiceLabels.length}:normalize=0:dropout_transition=0[voicebed]`
+        );
+
+        const mixLabels = ['[voicebed]'];
+        if (!removeOriginalAudio && videoProbe.hasAudio) {
+          filterParts.push(`[0:a]volume=0.22[origbed]`);
+          mixLabels.push('[origbed]');
+        }
+        if (hasMusic) {
+          filterParts.push(`[${musicInputIdx}:a]volume=${musicVolume.toFixed(2)}[bgmbed]`);
+          mixLabels.push('[bgmbed]');
+        }
+
+        filterParts.push(
+          `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0:dropout_transition=0,apad,atrim=0:${targetDuration.toFixed(3)}[aout]`
+        );
+
+        purgeExpiredRenders();
+        const renderId = crypto.randomUUID();
+        const outFilename = `reelsuno-scene-dub-${renderId.slice(0, 8)}.mp4`;
+        const outPath = path.join(RENDER_TMP_DIR, outFilename);
+
+        args.push(
+          '-filter_complex',
+          filterParts.join(';'),
+          '-map',
+          '0:v:0',
+          '-map',
+          '[aout]',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '160k',
+          '-ar',
+          '44100',
+          '-t',
+          targetDuration.toFixed(3),
+          '-movflags',
+          '+faststart',
+          outPath
+        );
+
+        await execFileAsync('ffmpeg', args, { timeout: 120000, maxBuffer: 10 * 1024 * 1024 });
+        const stats = fs.statSync(outPath);
+        renderedVideos.set(renderId, {
+          id: renderId,
+          filePath: outPath,
+          filename: outFilename,
+          createdAt: Date.now(),
+          sizeBytes: stats.size,
+        });
+
+        res.json({
+          renderId,
+          filename: outFilename,
+          sizeBytes: stats.size,
+          durationSec: targetDuration,
+          previewUrl: `/api/video/render/${renderId}`,
+          downloadUrl: `/api/video/render/${renderId}?download=1`,
+          scenesMixed: clipPaths.length,
+          originalAudioRemoved: removeOriginalAudio,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Scene video rendering failed.';
+        res.status(500).json({ error: msg });
+      } finally {
+        safeRemoveFile(videoFile?.path);
+        safeRemoveFile(musicFile?.path);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
 
   // Clean JSON error handler for Multer upload validation errors
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {

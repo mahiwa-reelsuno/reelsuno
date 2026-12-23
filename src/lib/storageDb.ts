@@ -1,21 +1,30 @@
 import type {
   DesignedVoicePersona,
+  DirectorChatMessage,
+  EmotionProfile,
   FavoriteShayariItem,
+  FavoriteVoiceEntry,
+  LearningMemoryState,
   NarrationProjectItem,
   ReelProject,
   RenderedDownloadItem,
   SavedAudioItem,
   StudioPreferences,
 } from '../types/reel';
+import { createDefaultLearningMemory } from './localAssistant';
 
 const DB_NAME = 'reelsuno_studio_db_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_PROJECTS = 'projects';
 const STORE_DOWNLOADS = 'downloads';
 const STORE_AUDIO = 'savedAudio';
 const STORE_FAVORITES = 'favoriteShayari';
 const STORE_PERSONAS = 'voicePersonas';
 const STORE_NARRATIONS = 'narrationProjects';
+const STORE_LEARNING = 'learningMemory';
+const STORE_FAV_VOICES = 'favoriteVoices';
+const STORE_DIRECTOR_HISTORY = 'directorHistory';
+const STORE_EMOTIONS = 'emotionProfiles';
 const PREFS_KEY = 'reelsuno_preferences_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -40,6 +49,18 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_NARRATIONS)) {
         db.createObjectStore(STORE_NARRATIONS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_LEARNING)) {
+        db.createObjectStore(STORE_LEARNING, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_FAV_VOICES)) {
+        db.createObjectStore(STORE_FAV_VOICES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_DIRECTOR_HISTORY)) {
+        db.createObjectStore(STORE_DIRECTOR_HISTORY, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_EMOTIONS)) {
+        db.createObjectStore(STORE_EMOTIONS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -402,4 +423,241 @@ export function formatBytes(bytes: number): string {
   if (mb >= 1) return `${mb.toFixed(2)} MB`;
   const kb = bytes / 1024;
   return `${kb.toFixed(1)} KB`;
+}
+
+// ── Continuous Learning Memory (local-first IndexedDB) ──
+export async function loadLearningMemoryLocal(): Promise<LearningMemoryState> {
+  try {
+    const db = await openDatabase();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_LEARNING, 'readonly');
+      const req = tx.objectStore(STORE_LEARNING).get('default');
+      req.onsuccess = () => {
+        db.close();
+        const found = req.result as LearningMemoryState | undefined;
+        if (!found) {
+          resolve(createDefaultLearningMemory());
+          return;
+        }
+        const defaults = createDefaultLearningMemory();
+        resolve({
+          ...defaults,
+          ...found,
+          id: 'default',
+          pronunciationDictionary: Array.isArray(found.pronunciationDictionary)
+            ? found.pronunciationDictionary
+            : defaults.pronunciationDictionary,
+          vocabulary: Array.isArray(found.vocabulary) ? found.vocabulary : defaults.vocabulary,
+          sceneEmotionRules: Array.isArray(found.sceneEmotionRules)
+            ? found.sceneEmotionRules
+            : defaults.sceneEmotionRules,
+          approvedTranscripts: Array.isArray(found.approvedTranscripts)
+            ? found.approvedTranscripts
+            : [],
+          feedbackLog: Array.isArray(found.feedbackLog) ? found.feedbackLog : [],
+          providerStats: {
+            ...defaults.providerStats,
+            ...(found.providerStats || {}),
+          },
+        });
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(createDefaultLearningMemory());
+      };
+    });
+  } catch {
+    return createDefaultLearningMemory();
+  }
+}
+
+export async function saveLearningMemoryLocal(memory: LearningMemoryState): Promise<void> {
+  const db = await openDatabase();
+  const payload: LearningMemoryState = {
+    ...memory,
+    id: 'default',
+    updatedAt: new Date().toISOString(),
+  };
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_LEARNING, 'readwrite');
+    tx.objectStore(STORE_LEARNING).put(payload);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save learning memory locally.'));
+    };
+  });
+}
+
+export async function resetLearningMemoryLocal(): Promise<LearningMemoryState> {
+  const fresh = createDefaultLearningMemory();
+  await saveLearningMemoryLocal(fresh);
+  return fresh;
+}
+
+// ── Favourite Voices ──
+export async function saveFavoriteVoiceLocal(entry: FavoriteVoiceEntry): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_FAV_VOICES, 'readwrite');
+    tx.objectStore(STORE_FAV_VOICES).put(entry);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save favourite voice.'));
+    };
+  });
+}
+
+export async function listFavoriteVoicesLocal(): Promise<FavoriteVoiceEntry[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_FAV_VOICES, 'readonly');
+    const req = tx.objectStore(STORE_FAV_VOICES).getAll();
+    req.onsuccess = () => {
+      db.close();
+      const items = (req.result as FavoriteVoiceEntry[]) || [];
+      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      resolve(items);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to list favourite voices.'));
+    };
+  });
+}
+
+export async function deleteFavoriteVoiceLocal(id: string): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_FAV_VOICES, 'readwrite');
+    tx.objectStore(STORE_FAV_VOICES).delete(id);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to delete favourite voice.'));
+    };
+  });
+}
+
+// ── Custom Emotion Profiles ──
+export async function saveCustomEmotionLocal(profile: EmotionProfile): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_EMOTIONS, 'readwrite');
+    tx.objectStore(STORE_EMOTIONS).put({
+      ...profile,
+      isCustom: true,
+      updatedAt: new Date().toISOString(),
+    });
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save custom emotion profile.'));
+    };
+  });
+}
+
+export async function listCustomEmotionsLocal(): Promise<EmotionProfile[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_EMOTIONS, 'readonly');
+    const req = tx.objectStore(STORE_EMOTIONS).getAll();
+    req.onsuccess = () => {
+      db.close();
+      resolve((req.result as EmotionProfile[]) || []);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to list custom emotion profiles.'));
+    };
+  });
+}
+
+export async function deleteCustomEmotionLocal(id: string): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_EMOTIONS, 'readwrite');
+    tx.objectStore(STORE_EMOTIONS).delete(id);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to delete custom emotion profile.'));
+    };
+  });
+}
+
+// ── Director Chat History ──
+export async function saveDirectorHistoryLocal(messages: DirectorChatMessage[]): Promise<void> {
+  const db = await openDatabase();
+  const trimmed = messages.slice(-60);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_DIRECTOR_HISTORY, 'readwrite');
+    const store = tx.objectStore(STORE_DIRECTOR_HISTORY);
+    store.clear();
+    for (const msg of trimmed) {
+      store.put(msg);
+    }
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save director chat history.'));
+    };
+  });
+}
+
+export async function listDirectorHistoryLocal(): Promise<DirectorChatMessage[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_DIRECTOR_HISTORY, 'readonly');
+    const req = tx.objectStore(STORE_DIRECTOR_HISTORY).getAll();
+    req.onsuccess = () => {
+      db.close();
+      const items = (req.result as DirectorChatMessage[]) || [];
+      items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      resolve(items);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to load director history.'));
+    };
+  });
+}
+
+export async function exportLearningMemoryJson(): Promise<string> {
+  const [memory, customEmotions, favoriteVoices] = await Promise.all([
+    loadLearningMemoryLocal(),
+    listCustomEmotionsLocal(),
+    listFavoriteVoicesLocal(),
+  ]);
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      app: 'ReelSuno AI Voice Director',
+      schemaVersion: 1,
+      learningMemory: memory,
+      customEmotionProfiles: customEmotions,
+      favoriteVoices,
+    },
+    null,
+    2
+  );
 }

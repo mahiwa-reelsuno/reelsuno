@@ -22,7 +22,9 @@ import {
 import type { Firestore } from 'firebase/firestore';
 import type {
   DesignedVoicePersona,
+  EmotionProfile,
   FavoriteShayariItem,
+  FavoriteVoiceEntry,
   NarrationProjectItem,
   ReelProject,
   SavedAudioItem,
@@ -297,4 +299,34 @@ export async function deleteNarrationProjectFromCloud(projectId: string): Promis
   if (!services || !services.auth.currentUser) return;
   const uid = services.auth.currentUser.uid;
   await deleteDoc(doc(services.db, 'users', uid, 'narrationProjects', projectId));
+}
+
+export async function syncFavoriteVoiceToCloud(entry: FavoriteVoiceEntry): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'favoriteVoices', entry.id), {
+    ...entry,
+    ownerId: uid,
+    name: entry.name.slice(0, 120),
+  });
+}
+
+export async function deleteFavoriteVoiceFromCloud(entryId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'favoriteVoices', entryId));
+}
+
+export async function syncCustomEmotionToCloud(profile: EmotionProfile): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'customEmotionProfiles', profile.id), {
+    ...profile,
+    ownerId: uid,
+    name: profile.name.slice(0, 120),
+    updatedAt: new Date().toISOString(),
+  });
 }
