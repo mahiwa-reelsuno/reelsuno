@@ -20,7 +20,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
-import type { ReelProject } from '../types/reel';
+import type { FavoriteShayariItem, ReelProject, SavedAudioItem } from '../types/reel';
 
 export const REELSUNO_FIREBASE_DEFAULTS = {
   projectId: 'reelsuno-e37d8',
@@ -94,7 +94,9 @@ export function subscribeToFirebaseAuth(callback: (user: User | null) => void): 
 export async function signInWithGoogleNewFirebase(): Promise<User> {
   const services = ensureFirebaseServices();
   if (!services) {
-    throw new Error('Firebase is not configured yet. Add VITE_FIREBASE_* values for your new Firebase project.');
+    throw new Error(
+      'Firebase Web API Key is missing. Set VITE_FIREBASE_API_KEY in .env.local for project reelsuno-e37d8 before signing in.'
+    );
   }
   const provider = new GoogleAuthProvider();
   const cred = await signInWithPopup(services.auth, provider);
@@ -110,7 +112,7 @@ export async function signOutNewFirebase(): Promise<void> {
 export async function syncProjectToCloudFirestore(project: ReelProject): Promise<void> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser) {
-    throw new Error('Sign in with your configured Firebase account before syncing to Firestore.');
+    throw new Error('Sign in with your reelsuno-e37d8 Google account before syncing to Firestore.');
   }
   const uid = services.auth.currentUser.uid;
   const docRef = doc(services.db, 'users', uid, 'reelProjects', project.id);
@@ -154,4 +156,70 @@ export async function deleteProjectFromCloudFirestore(projectId: string): Promis
   if (!services || !services.auth.currentUser) return;
   const uid = services.auth.currentUser.uid;
   await deleteDoc(doc(services.db, 'users', uid, 'reelProjects', projectId));
+}
+
+export async function syncFavoriteShayariToCloud(fav: FavoriteShayariItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) {
+    throw new Error('Sign in with your reelsuno-e37d8 Google account before syncing favourites.');
+  }
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'favoriteShayari', fav.id), {
+    ...fav,
+    ownerId: uid,
+    title: fav.title.slice(0, 200),
+    shayariText: fav.shayariText.slice(0, 5000),
+    theme: fav.theme.slice(0, 40),
+  });
+}
+
+export async function fetchFavoriteShayariFromCloud(): Promise<FavoriteShayariItem[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const q = query(
+    collection(services.db, 'users', uid, 'favoriteShayari'),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
+  const snap = await getDocs(q);
+  const items: FavoriteShayariItem[] = [];
+  snap.forEach((d) => items.push(d.data() as FavoriteShayariItem));
+  return items;
+}
+
+export async function deleteFavoriteShayariFromCloud(favId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'favoriteShayari', favId));
+}
+
+export async function syncSavedAudioMetadataToCloud(item: SavedAudioItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  // Store metadata only (binary audio stays in IndexedDB to stay under Firestore 1MB limit)
+  await setDoc(doc(services.db, 'users', uid, 'savedAudio', item.id), {
+    id: item.id,
+    ownerId: uid,
+    title: item.title.slice(0, 200),
+    shayariText: item.shayariText.slice(0, 2000),
+    voiceId: item.voiceId,
+    voiceLabel: item.voiceLabel.slice(0, 140),
+    gender: item.gender,
+    style: item.style,
+    speed: item.speed,
+    pitch: item.pitch,
+    durationSec: item.durationSec,
+    mimeType: item.mimeType,
+    createdAt: item.createdAt,
+  });
+}
+
+export async function deleteSavedAudioFromCloud(audioId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'savedAudio', audioId));
 }

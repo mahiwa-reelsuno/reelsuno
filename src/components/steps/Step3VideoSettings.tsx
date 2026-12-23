@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowLeft, ArrowRight, Sparkles } from 'lucide-react';
 import type {
   ReelProject,
+  ReelTemplateId,
   SlideEffect,
   SlideTransition,
   VideoDuration,
@@ -11,6 +12,8 @@ import {
   distributeSlidesAcrossDuration,
   splitShayariIntoSubtitleCues,
 } from '../../lib/sampleTemplates';
+import { REEL_TEMPLATE_PRESETS } from '../../lib/voiceCatalog';
+import { ROYALTY_FREE_LIBRARY } from '../../lib/musicEngine';
 
 interface Step3VideoSettingsProps {
   project: ReelProject;
@@ -59,6 +62,36 @@ export const Step3VideoSettings: React.FC<Step3VideoSettingsProps> = ({
     }));
   };
 
+  const handleApplyTemplate = (templateId: ReelTemplateId) => {
+    const preset = REEL_TEMPLATE_PRESETS.find((t) => t.id === templateId);
+    if (!preset) return;
+    const matchingTrack = ROYALTY_FREE_LIBRARY.find((tr) => tr.category === preset.musicCategory);
+    onChange((prev) => ({
+      ...prev,
+      reelTemplate: templateId,
+      globalEffect: preset.effect,
+      globalTransition: preset.transition,
+      slides: prev.slides.map((s) => ({
+        ...s,
+        effect: preset.effect,
+        transition: preset.transition,
+      })),
+      subtitleStyle: {
+        ...prev.subtitleStyle,
+        ...preset.subtitleStyle,
+      },
+      music: matchingTrack
+        ? {
+            ...prev.music,
+            source: 'library',
+            trackId: matchingTrack.id,
+            title: matchingTrack.title,
+            category: matchingTrack.category,
+          }
+        : prev.music,
+    }));
+  };
+
   return (
     <div className="space-y-6 min-w-0">
       <div>
@@ -80,6 +113,41 @@ export const Step3VideoSettings: React.FC<Step3VideoSettingsProps> = ({
         </div>
         <div className="font-mono-num text-violet-300">
           Total: {project.duration}.0s · {project.slides.length} slides
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        <label className="block text-xs font-medium text-zinc-300">
+          Reel Template Style · रील टेम्पलेट चुनें
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {REEL_TEMPLATE_PRESETS.map((tpl) => {
+            const active = (project.reelTemplate || 'Romantic') === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => handleApplyTemplate(tpl.id)}
+                className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-violet-600/20 border-pink-500 text-white'
+                    : 'bg-[#150f23] border-violet-300/12 text-zinc-300 hover:border-violet-300/35'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">{tpl.id}</span>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: tpl.accentHex }}
+                  />
+                </div>
+                <div className="text-[11px] text-violet-300 mt-0.5">{tpl.labelHindi}</div>
+                <p className="text-[11px] text-zinc-400 mt-1.5 leading-snug">
+                  {tpl.description}
+                </p>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -217,21 +285,38 @@ export const Step3VideoSettings: React.FC<Step3VideoSettingsProps> = ({
         </div>
       </div>
 
-      {project.slides.length > 0 && (
-        <button
-          type="button"
-          onClick={() =>
-            onChange((prev) => ({
-              ...prev,
-              slides: distributeSlidesAcrossDuration(prev.slides, prev.duration),
-            }))
-          }
-          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-violet-300/20 bg-[#150f23] hover:bg-violet-500/10 text-xs text-zinc-200 font-medium transition-colors cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-          <span>Re-balance Slide Durations Evenly ({project.duration}s)</span>
-        </button>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#150f23] border border-violet-300/12">
+        <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm text-zinc-200 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={project.showBranding !== false}
+            onChange={(e) =>
+              onChange((prev) => ({ ...prev, showBranding: e.target.checked }))
+            }
+            className="w-4 h-4 accent-pink-500 rounded cursor-pointer"
+          />
+          <span>
+            <span className="font-medium text-white">ReelSuno Branding Watermark</span>
+            <span className="text-zinc-400"> · वीडियो पर हल्का ReelSuno नाम दिखाएँ</span>
+          </span>
+        </label>
+
+        {project.slides.length > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              onChange((prev) => ({
+                ...prev,
+                slides: distributeSlidesAcrossDuration(prev.slides, prev.duration),
+              }))
+            }
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-violet-300/20 bg-[#1a132c] hover:bg-violet-500/15 text-xs text-zinc-200 font-medium transition-colors cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+            <span>Re-balance Slide Durations ({project.duration}s)</span>
+          </button>
+        )}
+      </div>
 
       <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-3 border-t border-violet-300/10">
         <button

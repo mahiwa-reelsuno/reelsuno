@@ -220,6 +220,8 @@ export function createBlankProject(
     slides: [],
     resolution,
     duration,
+    reelTemplate: 'Romantic',
+    showBranding: true,
     globalEffect: 'zoom-in',
     globalTransition: 'crossfade',
     voiceover: {
@@ -227,9 +229,11 @@ export function createBlankProject(
       label: 'No voiceover selected',
       audioDataUrl: '',
       durationSec: 0,
+      voiceId: 'male-emotional',
       gender: 'Male',
       style: 'Emotional',
       speed: 1.0,
+      pitch: 0,
       volume: 100,
     },
     music: {
@@ -290,6 +294,8 @@ export function createLabelledDemoProject(): ReelProject {
     slides: distributeSlidesAcrossDuration(rawSlides, duration),
     resolution: '720p',
     duration,
+    reelTemplate: 'Sad',
+    showBranding: true,
     globalEffect: 'zoom-in',
     globalTransition: 'crossfade',
     voiceover: {
@@ -297,9 +303,11 @@ export function createLabelledDemoProject(): ReelProject {
       label: 'No voiceover yet (Generate AI Hindi Voice or Upload/Record in Step 4)',
       audioDataUrl: '',
       durationSec: 0,
+      voiceId: 'male-sad',
       gender: 'Male',
       style: 'Sad',
       speed: 1.0,
+      pitch: 0,
       volume: 100,
     },
     music: {

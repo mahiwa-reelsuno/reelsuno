@@ -3,21 +3,27 @@ import {
   Download,
   Film,
   FolderKanban,
+  Heart,
+  Library,
   Mic2,
-  Music2,
   PlusCircle,
   Save,
   Settings,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
   DashboardSection,
   EditorStep,
+  FavoriteShayariItem,
   ReelProject,
   ReelSlide,
+  ReelTemplateId,
   RenderedDownloadItem,
+  SavedAudioItem,
   ServerCapabilityStatus,
+  ShayariTheme,
   StudioPreferences,
 } from './types/reel';
 import {
@@ -28,23 +34,35 @@ import {
   splitShayariIntoSubtitleCues,
 } from './lib/sampleTemplates';
 import { ROYALTY_FREE_LIBRARY } from './lib/musicEngine';
+import { getReelTemplatePreset } from './lib/voiceCatalog';
 import {
+  deleteFavoriteShayariLocal,
   deleteProjectLocal,
   deleteRenderedDownload,
+  deleteSavedAudioLocal,
+  listFavoriteShayariLocal,
   listProjectsLocal,
   listRenderedDownloads,
+  listSavedAudioLocal,
   loadStudioPreferences,
+  saveAudioLocal,
+  saveFavoriteShayariLocal,
   saveProjectLocal,
   saveStudioPreferences,
 } from './lib/storageDb';
 import {
+  deleteFavoriteShayariFromCloud,
   deleteProjectFromCloudFirestore,
+  deleteSavedAudioFromCloud,
+  fetchFavoriteShayariFromCloud,
   fetchProjectsFromCloudFirestore,
   isStandaloneFirebaseConfigured,
   signInWithGoogleNewFirebase,
   signOutNewFirebase,
   subscribeToFirebaseAuth,
+  syncFavoriteShayariToCloud,
   syncProjectToCloudFirestore,
+  syncSavedAudioMetadataToCloud,
 } from './lib/firebaseOptional';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
 import { Step1Content } from './components/steps/Step1Content';
@@ -57,6 +75,8 @@ import { Step7VideoEditor } from './components/steps/Step7VideoEditor';
 import { Step8ExportDownload } from './components/steps/Step8ExportDownload';
 import { MyProjectsSection } from './components/sections/MyProjectsSection';
 import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
+import { MyAudioSection } from './components/sections/MyAudioSection';
+import { FavoriteShayariSection } from './components/sections/FavoriteShayariSection';
 import {
   SettingsSection,
   type IncomingChatGptDraft,
@@ -90,6 +110,8 @@ export default function App() {
   });
 
   const [savedProjects, setSavedProjects] = useState<ReelProject[]>([]);
+  const [savedAudio, setSavedAudio] = useState<SavedAudioItem[]>([]);
+  const [favoriteShayari, setFavoriteShayari] = useState<FavoriteShayariItem[]>([]);
   const [downloads, setDownloads] = useState<RenderedDownloadItem[]>([]);
   const [saveNotice, setSaveNotice] = useState<string>('');
 
@@ -101,25 +123,27 @@ export default function App() {
   const [serverStatus, setServerStatus] = useState<ServerCapabilityStatus>({
     geminiConfigured: false,
     ttsConfigured: false,
+    mp3EncoderAvailable: false,
     imageSearchConfigured: false,
     chatgptEndpointReady: true,
     chatgptSecretConfigured: false,
     pendingChatGptCount: 0,
   });
 
-  // Optional standalone Firebase Auth state
+  // Standalone Firebase Auth state (reelsuno-e37d8)
   const firebaseConfigured = isStandaloneFirebaseConfigured();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
 
   const refreshServerStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/status');
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = (await res.json()) as ServerCapabilityStatus;
         setServerStatus(data);
       }
     } catch {
-      // Keep default status if server check fails
+      // Keep default status if backend is unreachable (e.g., static Hosting)
     }
   }, []);
 
@@ -132,7 +156,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Load saved local projects & downloads on mount
+  // Load saved local projects, audio, favourites & downloads on mount
   useEffect(() => {
     listProjectsLocal()
       .then((items) => {
@@ -140,7 +164,6 @@ export default function App() {
           setSavedProjects(items);
           setProject(items[0]);
         } else {
-          // Seed the clearly labelled Demo Project in saved list so beginners can try or create blank
           const demo = createLabelledDemoProject();
           saveProjectLocal(demo)
             .then(() => {
@@ -154,12 +177,19 @@ export default function App() {
     listRenderedDownloads()
       .then((items) => setDownloads(items))
       .catch(() => undefined);
+
+    listSavedAudioLocal()
+      .then((items) => setSavedAudio(items))
+      .catch(() => undefined);
+
+    listFavoriteShayariLocal()
+      .then((items) => setFavoriteShayari(items))
+      .catch(() => undefined);
   }, []);
 
   // Auto-save active project to local IndexedDB after edits
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      // Only auto-save once user has entered content, images, or loaded demo
       if (!project.shayariText.trim() && project.slides.length === 0 && !project.isDemo) {
         return;
       }
@@ -170,6 +200,11 @@ export default function App() {
     }, 650);
     return () => window.clearTimeout(timer);
   }, [project]);
+
+  const showToast = (msg: string) => {
+    setSaveNotice(msg);
+    window.setTimeout(() => setSaveNotice(''), 2800);
+  };
 
   const updateProject = useCallback((updater: (prev: ReelProject) => ReelProject) => {
     setProject((prev) => ({
@@ -184,11 +219,10 @@ export default function App() {
     setSavedProjects(all);
     if (firebaseConfigured && firebaseUser) {
       await syncProjectToCloudFirestore(project).catch(() => undefined);
-      setSaveNotice('Saved locally & synced to Firestore');
+      showToast('Saved locally & synced to Firestore');
     } else {
-      setSaveNotice('Project saved');
+      showToast('Project saved');
     }
-    window.setTimeout(() => setSaveNotice(''), 2400);
   };
 
   const handleCreateNewBlank = () => {
@@ -213,6 +247,106 @@ export default function App() {
     setSavedProjects(all);
     setActiveStep(1);
     setActiveSection('create');
+  };
+
+  // One-click Automatic Reel Maker combining Shayari, voiceover, template, music, slides, subtitles & ReelSuno branding
+  const handleAutoMakeReel = (templateId: ReelTemplateId) => {
+    const preset = getReelTemplatePreset(templateId);
+    const matchingTrack =
+      ROYALTY_FREE_LIBRARY.find((t) => t.category === preset.musicCategory) ||
+      ROYALTY_FREE_LIBRARY[0];
+
+    setIsPreviewPlaying(false);
+    setPreviewTime(0);
+
+    setProject((prev) => {
+      const nextSlides: ReelSlide[] =
+        prev.slides.length > 0
+          ? prev.slides.map((s) => ({
+              ...s,
+              effect: preset.effect,
+              transition: preset.transition,
+            }))
+          : [
+              BUNDLED_AESTHETIC_BACKDROPS[preset.defaultBackdropIndex],
+              BUNDLED_AESTHETIC_BACKDROPS[(preset.defaultBackdropIndex + 1) % BUNDLED_AESTHETIC_BACKDROPS.length],
+              BUNDLED_AESTHETIC_BACKDROPS[(preset.defaultBackdropIndex + 2) % BUNDLED_AESTHETIC_BACKDROPS.length],
+            ].map((b, idx) => ({
+              id: `auto-slide-${idx + 1}-${Date.now()}`,
+              name: b.name,
+              imageUrl: b.url,
+              duration: Number((prev.duration / 3).toFixed(2)),
+              zoom: 1.06,
+              panX: 0,
+              panY: 0,
+              fitMode: 'cover',
+              effect: preset.effect,
+              transition: preset.transition,
+              attribution: 'ReelSuno Studio Original Asset',
+            }));
+
+      const nextDuration = prev.duration;
+      return {
+        ...prev,
+        isDemo: false,
+        reelTemplate: templateId,
+        showBranding: true,
+        globalEffect: preset.effect,
+        globalTransition: preset.transition,
+        slides: distributeSlidesAcrossDuration(nextSlides, nextDuration),
+        music: {
+          ...prev.music,
+          source: prev.music.source === 'uploaded' ? 'uploaded' : 'library',
+          trackId: matchingTrack.id,
+          title: `${matchingTrack.titleHindi} · ${matchingTrack.title}`,
+          category: matchingTrack.category,
+        },
+        subtitleStyle: {
+          ...prev.subtitleStyle,
+          ...preset.subtitleStyle,
+        },
+        subtitles:
+          prev.shayariText.trim().length > 0
+            ? splitShayariIntoSubtitleCues(prev.shayariText, nextDuration)
+            : prev.subtitles,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    setActiveSection('create');
+    setActiveStep(8);
+    showToast(`Applied ${templateId} Reel template & ready to preview / export MP4`);
+  };
+
+  const handleSaveFavoriteShayari = async (payload: {
+    title: string;
+    theme: ShayariTheme;
+    script: 'hindi' | 'hinglish' | 'both';
+    lineCount: number;
+    shayariText: string;
+    caption: string;
+    hashtags: string[];
+  }) => {
+    const item: FavoriteShayariItem = {
+      id: crypto.randomUUID(),
+      ...payload,
+      createdAt: new Date().toISOString(),
+    };
+    await saveFavoriteShayariLocal(item);
+    if (firebaseConfigured && firebaseUser) {
+      await syncFavoriteShayariToCloud(item).catch(() => undefined);
+    }
+    const all = await listFavoriteShayariLocal();
+    setFavoriteShayari(all);
+  };
+
+  const handleSaveAudioToLibrary = async (item: SavedAudioItem) => {
+    await saveAudioLocal(item);
+    if (firebaseConfigured && firebaseUser) {
+      await syncSavedAudioMetadataToCloud(item).catch(() => undefined);
+    }
+    const all = await listSavedAudioLocal();
+    setSavedAudio(all);
   };
 
   const handleImportChatGptDraft = async (draft: IncomingChatGptDraft) => {
@@ -296,11 +430,26 @@ export default function App() {
     setActiveSection('create');
   };
 
+  const sidebarItems: Array<{
+    id: DashboardSection;
+    label: string;
+    hindi: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'shayari', label: 'Create Shayari', hindi: 'शायरी बनाएँ', icon: Wand2 },
+    { id: 'voice', label: 'Generate Voice', hindi: 'आवाज़ स्टूडियो', icon: Mic2 },
+    { id: 'create', label: 'Create Reel', hindi: 'नई रील बनाएँ', icon: PlusCircle },
+    { id: 'projects', label: 'My Projects', hindi: 'मेरे प्रोजेक्ट्स', icon: FolderKanban },
+    { id: 'audio', label: 'My Audio', hindi: 'मेरी आवाज़ें', icon: Library },
+    { id: 'downloads', label: 'Download History', hindi: 'डाउनलोड हिस्ट्री', icon: Download },
+    { id: 'favorites', label: 'Favourite Shayari', hindi: 'पसंदीदा शायरी', icon: Heart },
+    { id: 'settings', label: 'Settings', hindi: 'सेटिंग्स', icon: Settings },
+  ];
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0a0710] text-zinc-100 overflow-x-clip">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-3 sm:gap-6 lg:gap-8 px-3.5 sm:px-6 py-3 bg-[#0d0916]/95 backdrop-blur border-b border-violet-300/12">
-        {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
           onClick={() => setActiveSection('create')}
@@ -309,15 +458,15 @@ export default function App() {
           ReelSuno
         </button>
 
-        {/* Zone 2: 5 concise single-line text navigation links */}
+        {/* 5 concise single-line text navigation links */}
         <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-zinc-400">
           {(
             [
+              { id: 'shayari', label: 'Shayari' },
+              { id: 'voice', label: 'Voice Studio' },
               { id: 'create', label: 'Create Reel' },
               { id: 'projects', label: 'My Projects' },
-              { id: 'downloads', label: 'My Downloads' },
-              { id: 'voice', label: 'Voice Studio' },
-              { id: 'music', label: 'Music Library' },
+              { id: 'audio', label: 'My Audio' },
             ] as Array<{ id: DashboardSection; label: string }>
           ).map((nav) => (
             <button
@@ -338,7 +487,6 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: 1 primary action */}
         <div className="flex items-center shrink-0">
           <button
             type="button"
@@ -356,34 +504,20 @@ export default function App() {
 
       {/* Studio Workspace Shell: Sidebar + Main Content */}
       <div className="flex-1 flex flex-col md:flex-row max-w-[1680px] w-full mx-auto min-w-0">
-        {/* Desktop Dashboard Sidebar (6 Main Sections) */}
+        {/* Desktop Dashboard Sidebar (8 Sections) */}
         <aside className="hidden md:flex md:w-56 lg:w-60 shrink-0 flex-col justify-between p-4 border-r border-violet-300/12 bg-[#0d0915]">
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="px-2 pt-1">
               <p className="text-xs font-medium text-violet-300">
                 Apni Shayari, Apni Awaaz, Apni Reel.
               </p>
               <p className="text-[11px] text-zinc-500 mt-0.5">
-                Hindi & Hinglish 9:16 Studio
+                Hindi AI Voice & 9:16 Studio
               </p>
             </div>
 
             <div className="space-y-1">
-              {(
-                [
-                  { id: 'create', label: 'Create New Reel', hindi: 'नई रील बनाएँ', icon: PlusCircle },
-                  { id: 'projects', label: 'My Projects', hindi: 'मेरे प्रोजेक्ट्स', icon: FolderKanban },
-                  { id: 'downloads', label: 'My Downloads', hindi: 'मेरे डाउनलोड्स', icon: Download },
-                  { id: 'voice', label: 'Voice Studio', hindi: 'आवाज़ स्टूडियो', icon: Mic2 },
-                  { id: 'music', label: 'Music Library', hindi: 'संगीत लाइब्रेरी', icon: Music2 },
-                  { id: 'settings', label: 'Settings', hindi: 'सेटिंग्स', icon: Settings },
-                ] as Array<{
-                  id: DashboardSection;
-                  label: string;
-                  hindi: string;
-                  icon: React.ComponentType<{ className?: string }>;
-                }>
-              ).map((item) => {
+              {sidebarItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 return (
@@ -411,7 +545,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Quick Demo & Blank Project Actions */}
           <div className="space-y-2 pt-4 border-t border-violet-300/10">
             <button
               type="button"
@@ -431,18 +564,9 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Mobile Horizontal Section Switcher (static non-sticky bar) */}
+        {/* Mobile Horizontal Section Switcher */}
         <div className="md:hidden flex items-center gap-1.5 overflow-x-auto px-3.5 py-2.5 bg-[#0e0a17] border-b border-violet-300/10 max-w-full">
-          {(
-            [
-              { id: 'create', label: 'Create Reel' },
-              { id: 'projects', label: 'Projects' },
-              { id: 'downloads', label: 'Downloads' },
-              { id: 'voice', label: 'Voice' },
-              { id: 'music', label: 'Music' },
-              { id: 'settings', label: 'Settings' },
-            ] as Array<{ id: DashboardSection; label: string }>
-          ).map((tab) => (
+          {sidebarItems.map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -463,9 +587,73 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">
+          {saveNotice && (
+            <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-xs text-emerald-200">
+              {saveNotice}
+            </div>
+          )}
+
+          {activeSection === 'shayari' && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
+              <div className="xl:col-span-8 min-w-0 p-4 sm:p-5 lg:p-6 rounded-2xl bg-[#120d1d] border border-violet-300/12">
+                <Step1Content
+                  project={project}
+                  serverStatus={serverStatus}
+                  showHindiTips={preferences.showHindiTips}
+                  standaloneMode
+                  onChange={updateProject}
+                  onGoToVoiceStudio={() => setActiveSection('voice')}
+                  onAutoMakeReel={handleAutoMakeReel}
+                  onSaveFavoriteShayari={handleSaveFavoriteShayari}
+                />
+              </div>
+              <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
+                <VerticalReelPreview
+                  project={project}
+                  currentTime={previewTime}
+                  onTimeChange={setPreviewTime}
+                  isPlaying={isPreviewPlaying}
+                  onPlayingChange={setIsPreviewPlaying}
+                  onJumpToExport={() => {
+                    setActiveSection('create');
+                    setActiveStep(8);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {activeSection === 'voice' && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
+              <div className="xl:col-span-8 min-w-0 p-4 sm:p-5 lg:p-6 rounded-2xl bg-[#120d1d] border border-violet-300/12">
+                <Step4VoiceStudio
+                  project={project}
+                  serverStatus={serverStatus}
+                  showHindiTips={preferences.showHindiTips}
+                  standaloneMode
+                  onChange={updateProject}
+                  onSaveAudioToLibrary={handleSaveAudioToLibrary}
+                  onAutoMakeReel={handleAutoMakeReel}
+                />
+              </div>
+              <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
+                <VerticalReelPreview
+                  project={project}
+                  currentTime={previewTime}
+                  onTimeChange={setPreviewTime}
+                  isPlaying={isPreviewPlaying}
+                  onPlayingChange={setIsPreviewPlaying}
+                  onJumpToExport={() => {
+                    setActiveSection('create');
+                    setActiveStep(8);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {activeSection === 'create' && (
             <div className="space-y-6">
-              {/* Project Header Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-violet-300/12">
                 <div>
                   <div className="text-xs text-violet-300 font-medium">
@@ -482,9 +670,6 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {saveNotice && (
-                    <span className="text-xs text-emerald-300 mr-1">{saveNotice}</span>
-                  )}
                   <button
                     type="button"
                     onClick={handleLoadDemoProject}
@@ -536,7 +721,7 @@ export default function App() {
                 })}
               </div>
 
-              {/* Two-Column Studio Grid: Active Step Editor + Live 9:16 Vertical Preview */}
+              {/* Two-Column Studio Grid */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
                 <div className="xl:col-span-8 min-w-0 p-4 sm:p-5 lg:p-6 rounded-2xl bg-[#120d1d] border border-violet-300/12">
                   {activeStep === 1 && (
@@ -546,6 +731,8 @@ export default function App() {
                       showHindiTips={preferences.showHindiTips}
                       onChange={updateProject}
                       onNextStep={() => setActiveStep(2)}
+                      onAutoMakeReel={handleAutoMakeReel}
+                      onSaveFavoriteShayari={handleSaveFavoriteShayari}
                     />
                   )}
                   {activeStep === 2 && (
@@ -575,6 +762,7 @@ export default function App() {
                       onChange={updateProject}
                       onPrevStep={() => setActiveStep(3)}
                       onNextStep={() => setActiveStep(5)}
+                      onSaveAudioToLibrary={handleSaveAudioToLibrary}
                     />
                   )}
                   {activeStep === 5 && (
@@ -626,7 +814,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Persistent 9:16 Vertical Video Preview */}
                 <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
                   <VerticalReelPreview
                     project={project}
@@ -688,6 +875,46 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'audio' && (
+            <MyAudioSection
+              audioItems={savedAudio}
+              activeAudioDataUrl={project.voiceover.audioDataUrl}
+              onAttachToReel={(item) => {
+                updateProject((prev) => ({
+                  ...prev,
+                  voiceover: {
+                    ...prev.voiceover,
+                    source:
+                      item.voiceId === 'uploaded' || item.voiceId === 'recorded'
+                        ? item.voiceId
+                        : 'ai_tts',
+                    label: item.voiceLabel,
+                    audioDataUrl: item.audioDataUrl,
+                    durationSec: item.durationSec,
+                    voiceId:
+                      item.voiceId === 'uploaded' || item.voiceId === 'recorded'
+                        ? prev.voiceover.voiceId
+                        : item.voiceId,
+                    gender: item.gender,
+                    style: item.style,
+                    speed: item.speed,
+                    pitch: item.pitch,
+                  },
+                }));
+                showToast(`Attached "${item.title}" to active Reel`);
+              }}
+              onDeleteAudio={async (id) => {
+                await deleteSavedAudioLocal(id);
+                if (firebaseConfigured && firebaseUser) {
+                  await deleteSavedAudioFromCloud(id).catch(() => undefined);
+                }
+                const all = await listSavedAudioLocal();
+                setSavedAudio(all);
+              }}
+              onGoToVoiceStudio={() => setActiveSection('voice')}
+            />
+          )}
+
           {activeSection === 'downloads' && (
             <MyDownloadsSection
               downloads={downloads}
@@ -703,57 +930,48 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'voice' && (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
-              <div className="xl:col-span-8 min-w-0 p-4 sm:p-5 lg:p-6 rounded-2xl bg-[#120d1d] border border-violet-300/12">
-                <Step4VoiceStudio
-                  project={project}
-                  serverStatus={serverStatus}
-                  showHindiTips={preferences.showHindiTips}
-                  standaloneMode
-                  onChange={updateProject}
-                />
-              </div>
-              <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
-                <VerticalReelPreview
-                  project={project}
-                  currentTime={previewTime}
-                  onTimeChange={setPreviewTime}
-                  isPlaying={isPreviewPlaying}
-                  onPlayingChange={setIsPreviewPlaying}
-                  onJumpToExport={() => {
-                    setActiveSection('create');
-                    setActiveStep(8);
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {activeSection === 'music' && (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
-              <div className="xl:col-span-8 min-w-0 p-4 sm:p-5 lg:p-6 rounded-2xl bg-[#120d1d] border border-violet-300/12">
-                <Step5MusicLibrary
-                  project={project}
-                  showHindiTips={preferences.showHindiTips}
-                  standaloneMode
-                  onChange={updateProject}
-                />
-              </div>
-              <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-20">
-                <VerticalReelPreview
-                  project={project}
-                  currentTime={previewTime}
-                  onTimeChange={setPreviewTime}
-                  isPlaying={isPreviewPlaying}
-                  onPlayingChange={setIsPreviewPlaying}
-                  onJumpToExport={() => {
-                    setActiveSection('create');
-                    setActiveStep(8);
-                  }}
-                />
-              </div>
-            </div>
+          {activeSection === 'favorites' && (
+            <FavoriteShayariSection
+              items={favoriteShayari}
+              onOpenInReelCreator={(item) => {
+                setIsPreviewPlaying(false);
+                setPreviewTime(0);
+                updateProject((prev) => ({
+                  ...prev,
+                  isDemo: false,
+                  title: item.title,
+                  theme: item.theme,
+                  shayariText: item.shayariText,
+                  caption: item.caption || prev.caption,
+                  hashtags: item.hashtags.length > 0 ? item.hashtags : prev.hashtags,
+                  subtitles: splitShayariIntoSubtitleCues(item.shayariText, prev.duration),
+                }));
+                setActiveSection('create');
+                setActiveStep(1);
+              }}
+              onSendToVoiceStudio={(item) => {
+                setIsPreviewPlaying(false);
+                setPreviewTime(0);
+                updateProject((prev) => ({
+                  ...prev,
+                  isDemo: false,
+                  title: item.title,
+                  theme: item.theme,
+                  shayariText: item.shayariText,
+                  subtitles: splitShayariIntoSubtitleCues(item.shayariText, prev.duration),
+                }));
+                setActiveSection('voice');
+              }}
+              onDeleteFavorite={async (id) => {
+                await deleteFavoriteShayariLocal(id);
+                if (firebaseConfigured && firebaseUser) {
+                  await deleteFavoriteShayariFromCloud(id).catch(() => undefined);
+                }
+                const all = await listFavoriteShayariLocal();
+                setFavoriteShayari(all);
+              }}
+              onGoToShayariStudio={() => setActiveSection('shayari')}
+            />
           )}
 
           {activeSection === 'settings' && (
@@ -772,12 +990,22 @@ export default function App() {
               }}
               onFirebaseSignOut={signOutNewFirebase}
               onPullCloudProjects={async () => {
-                const cloudProjects = await fetchProjectsFromCloudFirestore();
+                const [cloudProjects, cloudFavs] = await Promise.all([
+                  fetchProjectsFromCloudFirestore(),
+                  fetchFavoriteShayariFromCloud(),
+                ]);
                 for (const cp of cloudProjects) {
                   await saveProjectLocal(cp);
                 }
-                const merged = await listProjectsLocal();
-                setSavedProjects(merged);
+                for (const fav of cloudFavs) {
+                  await saveFavoriteShayariLocal(fav);
+                }
+                const [mergedProjects, mergedFavs] = await Promise.all([
+                  listProjectsLocal(),
+                  listFavoriteShayariLocal(),
+                ]);
+                setSavedProjects(mergedProjects);
+                setFavoriteShayari(mergedFavs);
               }}
               onImportChatGptDraft={handleImportChatGptDraft}
             />
@@ -788,7 +1016,7 @@ export default function App() {
       {/* Quiet Editorial Footer */}
       <footer className="border-t border-violet-300/10 py-4 px-4 sm:px-6 text-xs text-zinc-500 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <span>ReelSuno · Apni Shayari, Apni Awaaz, Apni Reel.</span>
-        <span>Standalone 9:16 Hindi Shayari Video Studio · Real Browser MP4 Export</span>
+        <span>Standalone 9:16 Hindi Shayari Video Studio · Real AI Voice & MP4 Export</span>
       </footer>
     </div>
   );

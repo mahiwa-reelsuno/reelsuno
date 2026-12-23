@@ -403,17 +403,88 @@ export function renderReelFrame(
     }
   }
 
+  // Template-specific atmospheric grading overlays
+  const template = project.reelTemplate || 'Romantic';
+  if (template === 'Romantic') {
+    const roseTint = ctx.createRadialGradient(
+      canvasW * 0.5,
+      canvasH * 0.3,
+      canvasW * 0.1,
+      canvasW * 0.5,
+      canvasH * 0.5,
+      canvasH * 0.72
+    );
+    roseTint.addColorStop(0, 'rgba(244, 114, 182, 0.14)');
+    roseTint.addColorStop(1, 'rgba(26, 8, 34, 0.52)');
+    ctx.fillStyle = roseTint;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (template === 'Sad') {
+    const sadTint = ctx.createLinearGradient(0, 0, 0, canvasH);
+    sadTint.addColorStop(0, 'rgba(15, 23, 42, 0.48)');
+    sadTint.addColorStop(0.5, 'rgba(30, 41, 59, 0.24)');
+    sadTint.addColorStop(1, 'rgba(8, 12, 24, 0.72)');
+    ctx.fillStyle = sadTint;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (template === 'Royal') {
+    const royalTint = ctx.createRadialGradient(
+      canvasW * 0.5,
+      canvasH * 0.5,
+      canvasW * 0.18,
+      canvasW * 0.5,
+      canvasH * 0.5,
+      canvasH * 0.78
+    );
+    royalTint.addColorStop(0, 'rgba(88, 28, 135, 0.10)');
+    royalTint.addColorStop(1, 'rgba(12, 6, 20, 0.62)');
+    ctx.fillStyle = royalTint;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+
+    // Subtle double gold frame border
+    const pad = Math.round(canvasW * 0.048);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(245, 199, 126, 0.48)';
+    ctx.lineWidth = Math.max(1.5, (canvasW / 1080) * 3);
+    ctx.strokeRect(pad, pad, canvasW - pad * 2, canvasH - pad * 2);
+    const innerPad = pad + Math.round(canvasW * 0.014);
+    ctx.strokeStyle = 'rgba(245, 199, 126, 0.24)';
+    ctx.lineWidth = Math.max(1, (canvasW / 1080) * 1.5);
+    ctx.strokeRect(innerPad, innerPad, canvasW - innerPad * 2, canvasH - innerPad * 2);
+    ctx.restore();
+  } else if (template === 'Cinematic') {
+    const barH = Math.round(canvasH * 0.085);
+    ctx.fillStyle = 'rgba(4, 3, 8, 0.92)';
+    ctx.fillRect(0, 0, canvasW, barH);
+    ctx.fillRect(0, canvasH - barH, canvasW, barH);
+  }
+
   const scrim = ctx.createLinearGradient(0, 0, 0, canvasH);
-  scrim.addColorStop(0, 'rgba(8, 5, 14, 0.48)');
-  scrim.addColorStop(0.28, 'rgba(8, 5, 14, 0.08)');
-  scrim.addColorStop(0.55, 'rgba(8, 5, 14, 0.34)');
-  scrim.addColorStop(1, 'rgba(8, 5, 14, 0.82)');
+  scrim.addColorStop(0, 'rgba(8, 5, 14, 0.45)');
+  scrim.addColorStop(0.28, 'rgba(8, 5, 14, 0.06)');
+  scrim.addColorStop(0.55, 'rgba(8, 5, 14, 0.32)');
+  scrim.addColorStop(1, 'rgba(8, 5, 14, 0.80)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, canvasW, canvasH);
 
   const activeCue = project.subtitles.find((c) => timeSec >= c.startTime && timeSec <= c.endTime);
   if (activeCue) {
     renderSubtitleCue(ctx, activeCue, timeSec, project, canvasW, canvasH);
+  }
+
+  // Tasteful ReelSuno branding watermark (enabled by default)
+  if (project.showBranding !== false) {
+    const brandScale = canvasW / 1080;
+    const brandFontSize = Math.round(28 * brandScale);
+    const brandY = template === 'Cinematic' ? canvasH * 0.045 : canvasH * 0.095;
+    ctx.save();
+    ctx.font = `700 ${brandFontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowBlur = 10 * brandScale;
+    ctx.fillStyle =
+      template === 'Royal' ? 'rgba(245, 199, 126, 0.82)' : 'rgba(255, 255, 255, 0.72)';
+    ctx.fillText('ReelSuno', canvasW / 2, brandY);
+    ctx.restore();
   }
 
   if (!isExporting && project.subtitleStyle.showSafeZoneGuide) {

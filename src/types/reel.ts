@@ -1,9 +1,11 @@
 export type DashboardSection =
+  | 'shayari'
+  | 'voice'
   | 'create'
   | 'projects'
+  | 'audio'
   | 'downloads'
-  | 'voice'
-  | 'music'
+  | 'favorites'
   | 'settings';
 
 export type EditorStep = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -19,14 +21,41 @@ export type ShayariTheme =
   | 'Romantic'
   | 'Trending';
 
+export type ShayariLineCount = 2 | 4 | 8;
+
 export type VideoResolution = '720p' | '1080p';
 export type VideoDuration = 30 | 45 | 60;
+
+export type ReelTemplateId = 'Romantic' | 'Sad' | 'Royal' | 'Cinematic';
 
 export type SlideEffect = 'zoom-in' | 'zoom-out' | 'fade' | 'slow-motion' | 'pan-up';
 export type SlideTransition = 'crossfade' | 'slide-up' | 'zoom-dissolve' | 'soft-flash';
 
 export type VoiceGender = 'Male' | 'Female';
 export type VoiceStyle = 'Emotional' | 'Romantic' | 'Sad' | 'Motivational' | 'Calm';
+
+export type VoicePresetId =
+  | 'male-deep-romantic'
+  | 'male-emotional'
+  | 'male-sad'
+  | 'male-storytelling'
+  | 'male-soft-calm'
+  | 'female-sweet'
+  | 'female-romantic'
+  | 'female-emotional'
+  | 'female-sad'
+  | 'female-soft-calm';
+
+export interface VoicePresetDefinition {
+  id: VoicePresetId;
+  label: string;
+  labelHindi: string;
+  gender: VoiceGender;
+  geminiVoice: 'Orus' | 'Charon' | 'Fenrir' | 'Puck' | 'Aoede' | 'Zephyr' | 'Kore';
+  defaultStyle: VoiceStyle;
+  description: string;
+  sampleLine: string;
+}
 
 export type MusicCategory = 'Romantic' | 'Sad' | 'Emotional' | 'Motivational' | 'Piano' | 'Lo-fi';
 
@@ -76,9 +105,12 @@ export interface VoiceoverTrack {
   label: string;
   audioDataUrl: string;
   durationSec: number;
+  voiceId?: VoicePresetId;
+  voiceUsed?: string;
   gender: VoiceGender;
   style: VoiceStyle;
   speed: number;
+  pitch?: number;
   volume: number;
 }
 
@@ -106,6 +138,8 @@ export interface ReelProject {
   slides: ReelSlide[];
   resolution: VideoResolution;
   duration: VideoDuration;
+  reelTemplate?: ReelTemplateId;
+  showBranding?: boolean;
   globalEffect: SlideEffect;
   globalTransition: SlideTransition;
   voiceover: VoiceoverTrack;
@@ -128,6 +162,35 @@ export interface RenderedDownloadItem {
   mp4Blob: Blob;
 }
 
+export interface SavedAudioItem {
+  id: string;
+  title: string;
+  shayariText: string;
+  voiceId: VoicePresetId | 'uploaded' | 'recorded';
+  voiceLabel: string;
+  gender: VoiceGender;
+  style: VoiceStyle;
+  speed: number;
+  pitch: number;
+  durationSec: number;
+  mimeType: string;
+  audioDataUrl: string;
+  createdAt: string;
+  projectId?: string;
+}
+
+export interface FavoriteShayariItem {
+  id: string;
+  title: string;
+  theme: ShayariTheme;
+  script: 'hindi' | 'hinglish' | 'both';
+  lineCount: number;
+  shayariText: string;
+  caption: string;
+  hashtags: string[];
+  createdAt: string;
+}
+
 export interface LibraryMusicTrack {
   id: string;
   title: string;
@@ -144,6 +207,7 @@ export interface LibraryMusicTrack {
 export interface ServerCapabilityStatus {
   geminiConfigured: boolean;
   ttsConfigured: boolean;
+  mp3EncoderAvailable?: boolean;
   imageSearchConfigured: boolean;
   chatgptEndpointReady: boolean;
   chatgptSecretConfigured: boolean;

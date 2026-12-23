@@ -2,7 +2,7 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Strict owner-only access for standalone ReelSuno cloud project sync (reelsuno-e37d8)
+    // Strict owner-only access for ReelSuno cloud projects (reelsuno-e37d8)
     match /users/{userId}/reelProjects/{projectId} {
       allow read, delete: if request.auth != null && request.auth.uid == userId;
 
@@ -25,6 +25,40 @@ service cloud.firestore {
           || !('ownerId' in resource.data)
           || request.resource.data.ownerId == resource.data.ownerId
         );
+    }
+
+    // Strict owner-only access for saved Favourite Shayari
+    match /users/{userId}/favoriteShayari/{favId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['ownerId', 'title', 'shayariText', 'theme', 'createdAt'])
+        && request.resource.data.ownerId == userId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.shayariText is string
+        && request.resource.data.shayariText.size() <= 5000
+        && request.resource.data.theme is string
+        && request.resource.data.theme.size() <= 40
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdAt.size() <= 64;
+    }
+
+    // Strict owner-only access for saved audio metadata (binary audio stays local or Storage)
+    match /users/{userId}/savedAudio/{audioId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['ownerId', 'title', 'voiceLabel', 'createdAt'])
+        && request.resource.data.ownerId == userId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.voiceLabel is string
+        && request.resource.data.voiceLabel.size() <= 140
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdAt.size() <= 64;
     }
 
     // Default deny everything else
