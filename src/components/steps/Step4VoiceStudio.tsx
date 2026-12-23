@@ -580,7 +580,7 @@ export const Step4VoiceStudio: React.FC<Step4VoiceStudioProps> = ({
         </h2>
         {showHindiTips && (
           <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-            5 पुरुष और 5 महिला प्रीमियम हिंदी आवाज़ों में से चुनें, पहले सैंपल सुनें, फिर असली हिंदी/Hinglish वॉइसओवर जनरेट और MP3/WAV में डाउनलोड करें।
+            7 पुरुष और 7 महिला प्रीमियम हिंदी आवाज़ों में से चुनें, पहले सैंपल सुनें, फिर असली हिंदी/Hinglish वॉइसओवर जनरेट और MP3/WAV में डाउनलोड करें।
           </p>
         )}
       </div>
@@ -591,7 +591,7 @@ export const Step4VoiceStudio: React.FC<Step4VoiceStudioProps> = ({
           <span className="font-semibold text-white">AI TTS Engine:</span>{' '}
           {serverStatus.ttsConfigured ? (
             <span className="text-emerald-300">
-              Gemini Hindi TTS Active (hi-IN · 10 Voices Ready)
+              Gemini Hindi TTS Active (hi-IN · 14 Voices Ready)
             </span>
           ) : (
             <span className="text-amber-300">
@@ -610,7 +610,7 @@ export const Step4VoiceStudio: React.FC<Step4VoiceStudioProps> = ({
       <div className="p-4 sm:p-5 rounded-xl bg-[#150f23] border border-violet-300/12 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="text-xs font-semibold text-zinc-200">
-            1. Select Voice · आवाज़ चुनें ({selectedGender === 'Male' ? '5 Male' : '5 Female'})
+            1. Select Voice · आवाज़ चुनें ({selectedGender === 'Male' ? '7 Male' : '7 Female'})
           </div>
           <div className="grid grid-cols-2 gap-1.5 bg-[#0d0915] p-1 rounded-xl border border-violet-300/12 w-full sm:w-auto">
             {(['Male', 'Female'] as VoiceGender[]).map((gender) => (
@@ -624,7 +624,7 @@ export const Step4VoiceStudio: React.FC<Step4VoiceStudioProps> = ({
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                {gender === 'Male' ? 'Male · पुरुष (5)' : 'Female · महिला (5)'}
+                {gender === 'Male' ? 'Male · पुरुष (7)' : 'Female · महिला (7)'}
               </button>
             ))}
           </div>

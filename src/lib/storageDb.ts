@@ -1,5 +1,7 @@
 import type {
+  DesignedVoicePersona,
   FavoriteShayariItem,
+  NarrationProjectItem,
   ReelProject,
   RenderedDownloadItem,
   SavedAudioItem,
@@ -7,11 +9,13 @@ import type {
 } from '../types/reel';
 
 const DB_NAME = 'reelsuno_studio_db_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_PROJECTS = 'projects';
 const STORE_DOWNLOADS = 'downloads';
 const STORE_AUDIO = 'savedAudio';
 const STORE_FAVORITES = 'favoriteShayari';
+const STORE_PERSONAS = 'voicePersonas';
+const STORE_NARRATIONS = 'narrationProjects';
 const PREFS_KEY = 'reelsuno_preferences_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -30,6 +34,12 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_FAVORITES)) {
         db.createObjectStore(STORE_FAVORITES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_PERSONAS)) {
+        db.createObjectStore(STORE_PERSONAS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_NARRATIONS)) {
+        db.createObjectStore(STORE_NARRATIONS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -239,6 +249,112 @@ export async function deleteFavoriteShayariLocal(favId: string): Promise<void> {
     tx.onerror = () => {
       db.close();
       reject(tx.error || new Error('Failed to remove favourite Shayari.'));
+    };
+  });
+}
+
+// Custom Voice Design personas
+export async function saveVoicePersonaLocal(persona: DesignedVoicePersona): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_PERSONAS, 'readwrite');
+    tx.objectStore(STORE_PERSONAS).put(persona);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save voice persona locally.'));
+    };
+  });
+}
+
+export async function listVoicePersonasLocal(): Promise<DesignedVoicePersona[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_PERSONAS, 'readonly');
+    const req = tx.objectStore(STORE_PERSONAS).getAll();
+    req.onsuccess = () => {
+      db.close();
+      const items = (req.result as DesignedVoicePersona[]) || [];
+      items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      resolve(items);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to load voice personas.'));
+    };
+  });
+}
+
+export async function deleteVoicePersonaLocal(personaId: string): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_PERSONAS, 'readwrite');
+    tx.objectStore(STORE_PERSONAS).delete(personaId);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to delete voice persona.'));
+    };
+  });
+}
+
+// AI Voice Studio & Video narration projects (metadata + script)
+export async function saveNarrationProjectLocal(item: NarrationProjectItem): Promise<void> {
+  const db = await openDatabase();
+  const updated: NarrationProjectItem = {
+    ...item,
+    updatedAt: new Date().toISOString(),
+  };
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NARRATIONS, 'readwrite');
+    tx.objectStore(STORE_NARRATIONS).put(updated);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to save narration project locally.'));
+    };
+  });
+}
+
+export async function listNarrationProjectsLocal(): Promise<NarrationProjectItem[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NARRATIONS, 'readonly');
+    const req = tx.objectStore(STORE_NARRATIONS).getAll();
+    req.onsuccess = () => {
+      db.close();
+      const items = (req.result as NarrationProjectItem[]) || [];
+      items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      resolve(items);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error || new Error('Failed to load narration projects.'));
+    };
+  });
+}
+
+export async function deleteNarrationProjectLocal(projectId: string): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NARRATIONS, 'readwrite');
+    tx.objectStore(STORE_NARRATIONS).delete(projectId);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('Failed to delete narration project.'));
     };
   });
 }

@@ -20,7 +20,13 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
-import type { FavoriteShayariItem, ReelProject, SavedAudioItem } from '../types/reel';
+import type {
+  DesignedVoicePersona,
+  FavoriteShayariItem,
+  NarrationProjectItem,
+  ReelProject,
+  SavedAudioItem,
+} from '../types/reel';
 
 export const REELSUNO_FIREBASE_DEFAULTS = {
   projectId: 'reelsuno-e37d8',
@@ -222,4 +228,73 @@ export async function deleteSavedAudioFromCloud(audioId: string): Promise<void> 
   if (!services || !services.auth.currentUser) return;
   const uid = services.auth.currentUser.uid;
   await deleteDoc(doc(services.db, 'users', uid, 'savedAudio', audioId));
+}
+
+export async function syncVoicePersonaToCloud(persona: DesignedVoicePersona): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'voicePersonas', persona.id), {
+    ...persona,
+    ownerId: uid,
+    name: persona.name.slice(0, 120),
+    styleDescription: persona.styleDescription.slice(0, 600),
+  });
+}
+
+export async function fetchVoicePersonasFromCloud(): Promise<DesignedVoicePersona[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const q = query(
+    collection(services.db, 'users', uid, 'voicePersonas'),
+    orderBy('createdAt', 'desc'),
+    limit(50)
+  );
+  const snap = await getDocs(q);
+  const items: DesignedVoicePersona[] = [];
+  snap.forEach((d) => items.push(d.data() as DesignedVoicePersona));
+  return items;
+}
+
+export async function deleteVoicePersonaFromCloud(personaId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'voicePersonas', personaId));
+}
+
+export async function syncNarrationProjectToCloud(item: NarrationProjectItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'narrationProjects', item.id), {
+    ...item,
+    ownerId: uid,
+    title: item.title.slice(0, 200),
+    scriptText: item.scriptText.slice(0, 5000),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function fetchNarrationProjectsFromCloud(): Promise<NarrationProjectItem[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const q = query(
+    collection(services.db, 'users', uid, 'narrationProjects'),
+    orderBy('updatedAt', 'desc'),
+    limit(50)
+  );
+  const snap = await getDocs(q);
+  const items: NarrationProjectItem[] = [];
+  snap.forEach((d) => items.push(d.data() as NarrationProjectItem));
+  return items;
+}
+
+export async function deleteNarrationProjectFromCloud(projectId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'narrationProjects', projectId));
 }

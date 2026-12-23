@@ -4,20 +4,132 @@ import type {
   SlideEffect,
   SlideTransition,
   SubtitleStyleConfig,
+  TtsModelId,
+  VerifiedGeminiVoice,
+  VoiceGender,
   VoicePresetDefinition,
   VoicePresetId,
+  VoiceStyle,
 } from '../types/reel';
 
-export const VOICE_PRESETS: VoicePresetDefinition[] = [
-  // Male Voices (5)
+export const TTS_MODEL_OPTIONS: Array<{
+  id: TtsModelId;
+  label: string;
+  labelHindi: string;
+  description: string;
+}> = [
   {
-    id: 'male-deep-romantic',
-    label: 'Deep Romantic Male',
-    labelHindi: 'गहरी रोमांटिक पुरुष आवाज़',
+    id: 'gemini-3.8-flash-lite-tts',
+    label: 'Flash Lite TTS (Efficient)',
+    labelHindi: 'तेज़ और किफ़ायती (डिफ़ॉल्ट)',
+    description: 'Fast, low-latency generation for everyday Hindi, Hinglish & English voiceovers.',
+  },
+  {
+    id: 'gemini-3.8-flash-tts',
+    label: 'Flash TTS (Expressive HQ)',
+    labelHindi: 'हाई-क्वालिटी भावुक आवाज़',
+    description: 'Richer dramatic expression and better custom Voice Design persona adherence.',
+  },
+];
+
+export const VERIFIED_GEMINI_VOICES: Array<{
+  voice: VerifiedGeminiVoice;
+  gender: VoiceGender;
+  toneHint: string;
+}> = [
+  { voice: 'Orus', gender: 'Male', toneHint: 'Deep warm baritone' },
+  { voice: 'Charon', gender: 'Male', toneHint: 'Rich emotional & reflective' },
+  { voice: 'Fenrir', gender: 'Male', toneHint: 'Powerful resonant storyteller' },
+  { voice: 'Puck', gender: 'Male', toneHint: 'Natural clear conversational' },
+  { voice: 'Aoede', gender: 'Female', toneHint: 'Sweet bright melodic' },
+  { voice: 'Zephyr', gender: 'Female', toneHint: 'Soft gentle romantic' },
+  { voice: 'Kore', gender: 'Female', toneHint: 'Deep expressive emotional' },
+  { voice: 'Callirrhoe', gender: 'Female', toneHint: 'Natural warm storytelling' },
+];
+
+export const STUDIO_SPEECH_STYLES: Array<{
+  style: VoiceStyle;
+  label: string;
+  labelHindi: string;
+  instruction: string;
+}> = [
+  {
+    style: 'Sad',
+    label: 'Sad & Emotional',
+    labelHindi: 'दर्द भरा और भावुक',
+    instruction: 'Sad and emotional',
+  },
+  {
+    style: 'Romantic',
+    label: 'Deep Romantic Narration',
+    labelHindi: 'गहरी रोमांटिक अंदाज़',
+    instruction: 'Deep romantic narration',
+  },
+  {
+    style: 'SoftStory',
+    label: 'Soft Storytelling',
+    labelHindi: 'कोमल कहानी वाचन',
+    instruction: 'Soft female storytelling',
+  },
+  {
+    style: 'Attitude',
+    label: 'Powerful Attitude',
+    labelHindi: 'दमदार एटीट्यूड',
+    instruction: 'Powerful male attitude',
+  },
+  {
+    style: 'WarmFriendly',
+    label: 'Warm & Friendly',
+    labelHindi: 'दोस्ताना और अपनापन',
+    instruction: 'Warm and friendly',
+  },
+  {
+    style: 'Natural',
+    label: 'Natural Conversational',
+    labelHindi: 'स्वाभाविक बातचीत',
+    instruction: 'Natural conversational delivery',
+  },
+  {
+    style: 'Emotional',
+    label: 'Heartfelt Emotional',
+    labelHindi: 'जज़्बाती',
+    instruction: 'Heartfelt emotional narration',
+  },
+  {
+    style: 'Motivational',
+    label: 'Motivational & Inspiring',
+    labelHindi: 'प्रेरणादायक',
+    instruction: 'Confident inspiring narration',
+  },
+  {
+    style: 'Calm',
+    label: 'Calm & Soothing',
+    labelHindi: 'शांत और सुकून',
+    instruction: 'Calm peaceful delivery',
+  },
+];
+
+// 7 Male + 7 Female studio voice presets (all mapped to live-verified Gemini TTS voices)
+export const VOICE_PRESETS: VoicePresetDefinition[] = [
+  // ── Male Voices (7) ──
+  {
+    id: 'male-deep',
+    label: 'Deep Male',
+    labelHindi: 'गहरी पुरुष आवाज़',
     gender: 'Male',
     geminiVoice: 'Orus',
     defaultStyle: 'Romantic',
-    description: 'Warm, deep baritone crafted for intimate late-night romantic Shayari.',
+    description: 'Deep commanding baritone ideal for cinematic Shayari and intros.',
+    sampleLine: 'कुछ ख़ामोशियाँ बहुत कुछ कह जाती हैं, बस सुनने वाला दिल चाहिए।',
+  },
+  {
+    id: 'male-romantic',
+    label: 'Romantic Male',
+    labelHindi: 'रोमांटिक पुरुष आवाज़',
+    gender: 'Male',
+    geminiVoice: 'Orus',
+    defaultStyle: 'Romantic',
+    description: 'Warm, intimate late-night tone crafted for love Shayari reels.',
     sampleLine: 'तेरी एक मुस्कान में ठहर जाती है शाम मेरी, बिना कहे समझ लेती हैं आँखें बात तेरी।',
   },
   {
@@ -32,7 +144,7 @@ export const VOICE_PRESETS: VoicePresetDefinition[] = [
   },
   {
     id: 'male-sad',
-    label: 'Sad Shayari Male',
+    label: 'Sad Male',
     labelHindi: 'दर्द भरी पुरुष आवाज़',
     gender: 'Male',
     geminiVoice: 'Charon',
@@ -41,34 +153,44 @@ export const VOICE_PRESETS: VoicePresetDefinition[] = [
     sampleLine: 'खिड़की पर बारिश की बूँदें आज फिर ठहर गईं, पुरानी यादें चुपके से दिल से गुज़र गईं।',
   },
   {
+    id: 'male-powerful',
+    label: 'Powerful Male',
+    labelHindi: 'दमदार पुरुष आवाज़',
+    gender: 'Male',
+    geminiVoice: 'Fenrir',
+    defaultStyle: 'Attitude',
+    description: 'Bold, high-conviction voice for attitude, status, and motivational reels.',
+    sampleLine: 'भीड़ का हिस्सा बनने के लिए नहीं, अपना रास्ता खुद बनाने के लिए जीता हूँ।',
+  },
+  {
     id: 'male-storytelling',
-    label: 'Powerful Storytelling Male',
-    labelHindi: 'दमदार किस्सागो पुरुष आवाज़',
+    label: 'Storytelling Male',
+    labelHindi: 'किस्सागो पुरुष आवाज़',
     gender: 'Male',
     geminiVoice: 'Fenrir',
     defaultStyle: 'Motivational',
-    description: 'Commanding, resonant voice ideal for attitude, motivation, and life stories.',
+    description: 'Engaging documentary and narration cadence with crisp Hindi diction.',
     sampleLine: 'अँधेरा चाहे जितना गहरा हो, रात ढलती ज़रूर है, मेहनत की चिंगारी से तक़दीर बदलती ज़रूर है।',
   },
   {
-    id: 'male-soft-calm',
-    label: 'Soft Calm Male',
-    labelHindi: 'शांत सौम्य पुरुष आवाज़',
+    id: 'male-natural',
+    label: 'Natural Male',
+    labelHindi: 'स्वाभाविक पुरुष आवाज़',
     gender: 'Male',
     geminiVoice: 'Puck',
-    defaultStyle: 'Calm',
-    description: 'Gentle, soothing radio-style narration for sukoon and thoughtful poetry.',
+    defaultStyle: 'Natural',
+    description: 'Authentic everyday Indian male voice for vlogs, explainers & reels.',
     sampleLine: 'आज के इस पल को जी लेना ही सबसे बड़ा सुकून है दोस्त।',
   },
 
-  // Female Voices (5)
+  // ── Female Voices (7) ──
   {
     id: 'female-sweet',
     label: 'Sweet Female',
     labelHindi: 'मधुर महिला आवाज़',
     gender: 'Female',
     geminiVoice: 'Aoede',
-    defaultStyle: 'Romantic',
+    defaultStyle: 'WarmFriendly',
     description: 'Melodic, bright, sweet Hindi voice for soft love and friendship reels.',
     sampleLine: 'चाय की प्याली और वो बेफ़िक्र शामें, दिल को आज भी याद आती हैं।',
   },
@@ -94,31 +216,59 @@ export const VOICE_PRESETS: VoicePresetDefinition[] = [
   },
   {
     id: 'female-sad',
-    label: 'Sad Shayari Female',
+    label: 'Sad Female',
     labelHindi: 'दर्द भरी महिला आवाज़',
     gender: 'Female',
     geminiVoice: 'Kore',
     defaultStyle: 'Sad',
-    description: 'Soft, reflective, aching cadence crafted for soulful sad Shayari.',
+    description: 'Gentle, aching cadence crafted for soulful sad Shayari.',
     sampleLine: 'हमने तो सहेज कर रखा था हर लम्हा अपना, पर वक्त की हवाएँ सारे पन्ने बिखेर गईं।',
   },
   {
-    id: 'female-soft-calm',
-    label: 'Soft Calm Female',
-    labelHindi: 'शांत कोमल महिला आवाज़',
+    id: 'female-soft',
+    label: 'Soft Female',
+    labelHindi: 'कोमल महिला आवाज़',
     gender: 'Female',
     geminiVoice: 'Zephyr',
     defaultStyle: 'Calm',
-    description: 'Serene, peaceful midnight whisper tone for calming Hindi reflections.',
+    description: 'Serene, soothing whisper-soft tone for calming Hindi reflections.',
     sampleLine: 'ख़ामोश रात का भी अपना एक संगीत होता है, जो सिर्फ़ दिल सुन सकता है।',
   },
+  {
+    id: 'female-storytelling',
+    label: 'Storytelling Female',
+    labelHindi: 'किस्सागो महिला आवाज़',
+    gender: 'Female',
+    geminiVoice: 'Callirrhoe',
+    defaultStyle: 'SoftStory',
+    description: 'Warm expressive narrator voice ideal for video stories and voiceovers.',
+    sampleLine: 'हर छोटी कहानी के पीछे एक बड़ा एहसास छुपा होता है, चलिए आज उसे सुनते हैं।',
+  },
+  {
+    id: 'female-natural',
+    label: 'Natural Female',
+    labelHindi: 'स्वाभाविक महिला आवाज़',
+    gender: 'Female',
+    geminiVoice: 'Callirrhoe',
+    defaultStyle: 'Natural',
+    description: 'Clear, natural conversational voice for tutorials, reviews & daily reels.',
+    sampleLine: 'चलिए देखते हैं इस वीडियो में क्या ख़ास होने वाला है।',
+  },
 ];
+
+// Legacy preset alias lookup so previously saved projects continue resolving cleanly
+const LEGACY_ALIAS_MAP: Partial<Record<VoicePresetId, VoicePresetId>> = {
+  'male-deep-romantic': 'male-romantic',
+  'male-soft-calm': 'male-natural',
+  'female-soft-calm': 'female-soft',
+};
 
 export const MALE_VOICE_PRESETS = VOICE_PRESETS.filter((v) => v.gender === 'Male');
 export const FEMALE_VOICE_PRESETS = VOICE_PRESETS.filter((v) => v.gender === 'Female');
 
 export function getVoicePresetById(id: VoicePresetId | undefined): VoicePresetDefinition {
-  return VOICE_PRESETS.find((v) => v.id === id) || VOICE_PRESETS[0];
+  const normalizedId = id ? LEGACY_ALIAS_MAP[id] || id : 'male-romantic';
+  return VOICE_PRESETS.find((v) => v.id === normalizedId) || VOICE_PRESETS[0];
 }
 
 export interface ReelTemplatePreset {
@@ -225,7 +375,7 @@ export async function parseApiJsonSafe<T>(res: Response, endpointLabel = 'API'):
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.toLowerCase().includes('application/json')) {
     throw new Error(
-      `${endpointLabel} backend returned ${contentType || 'non-JSON'} (HTTP ${res.status}). On Firebase Hosting, deploy server.ts to Cloud Run and add an /api/** rewrite in firebase.json to enable live AI generation.`
+      `${endpointLabel} backend returned ${contentType || 'non-JSON'} (HTTP ${res.status}). On Firebase Hosting, deploy server.ts to Cloud Run/Render and route /api/** to enable live AI generation.`
     );
   }
   return (await res.json()) as T;

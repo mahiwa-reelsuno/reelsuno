@@ -15,8 +15,10 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   DashboardSection,
+  DesignedVoicePersona,
   EditorStep,
   FavoriteShayariItem,
+  NarrationProjectItem,
   ReelProject,
   ReelSlide,
   ReelTemplateId,
@@ -37,32 +39,44 @@ import { ROYALTY_FREE_LIBRARY } from './lib/musicEngine';
 import { getReelTemplatePreset } from './lib/voiceCatalog';
 import {
   deleteFavoriteShayariLocal,
+  deleteNarrationProjectLocal,
   deleteProjectLocal,
   deleteRenderedDownload,
   deleteSavedAudioLocal,
+  deleteVoicePersonaLocal,
   listFavoriteShayariLocal,
+  listNarrationProjectsLocal,
   listProjectsLocal,
   listRenderedDownloads,
   listSavedAudioLocal,
+  listVoicePersonasLocal,
   loadStudioPreferences,
   saveAudioLocal,
   saveFavoriteShayariLocal,
+  saveNarrationProjectLocal,
   saveProjectLocal,
   saveStudioPreferences,
+  saveVoicePersonaLocal,
 } from './lib/storageDb';
 import {
   deleteFavoriteShayariFromCloud,
+  deleteNarrationProjectFromCloud,
   deleteProjectFromCloudFirestore,
   deleteSavedAudioFromCloud,
+  deleteVoicePersonaFromCloud,
   fetchFavoriteShayariFromCloud,
+  fetchNarrationProjectsFromCloud,
   fetchProjectsFromCloudFirestore,
+  fetchVoicePersonasFromCloud,
   isStandaloneFirebaseConfigured,
   signInWithGoogleNewFirebase,
   signOutNewFirebase,
   subscribeToFirebaseAuth,
   syncFavoriteShayariToCloud,
+  syncNarrationProjectToCloud,
   syncProjectToCloudFirestore,
   syncSavedAudioMetadataToCloud,
+  syncVoicePersonaToCloud,
 } from './lib/firebaseOptional';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
 import { Step1Content } from './components/steps/Step1Content';
@@ -77,6 +91,7 @@ import { MyProjectsSection } from './components/sections/MyProjectsSection';
 import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
 import { MyAudioSection } from './components/sections/MyAudioSection';
 import { FavoriteShayariSection } from './components/sections/FavoriteShayariSection';
+import { AiVoiceStudioSection } from './components/sections/AiVoiceStudioSection';
 import {
   SettingsSection,
   type IncomingChatGptDraft,
@@ -112,6 +127,8 @@ export default function App() {
   const [savedProjects, setSavedProjects] = useState<ReelProject[]>([]);
   const [savedAudio, setSavedAudio] = useState<SavedAudioItem[]>([]);
   const [favoriteShayari, setFavoriteShayari] = useState<FavoriteShayariItem[]>([]);
+  const [savedPersonas, setSavedPersonas] = useState<DesignedVoicePersona[]>([]);
+  const [narrationProjects, setNarrationProjects] = useState<NarrationProjectItem[]>([]);
   const [downloads, setDownloads] = useState<RenderedDownloadItem[]>([]);
   const [saveNotice, setSaveNotice] = useState<string>('');
 
@@ -184,6 +201,14 @@ export default function App() {
 
     listFavoriteShayariLocal()
       .then((items) => setFavoriteShayari(items))
+      .catch(() => undefined);
+
+    listVoicePersonasLocal()
+      .then((items) => setSavedPersonas(items))
+      .catch(() => undefined);
+
+    listNarrationProjectsLocal()
+      .then((items) => setNarrationProjects(items))
       .catch(() => undefined);
   }, []);
 
@@ -436,6 +461,7 @@ export default function App() {
     hindi: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
+    { id: 'ai-voice', label: 'AI Voice Studio', hindi: 'आवाज़ व वीडियो डब', icon: Sparkles },
     { id: 'shayari', label: 'Create Shayari', hindi: 'शायरी बनाएँ', icon: Wand2 },
     { id: 'voice', label: 'Generate Voice', hindi: 'आवाज़ स्टूडियो', icon: Mic2 },
     { id: 'create', label: 'Create Reel', hindi: 'नई रील बनाएँ', icon: PlusCircle },
@@ -462,8 +488,8 @@ export default function App() {
         <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-zinc-400">
           {(
             [
+              { id: 'ai-voice', label: 'AI Voice Studio' },
               { id: 'shayari', label: 'Shayari' },
-              { id: 'voice', label: 'Voice Studio' },
               { id: 'create', label: 'Create Reel' },
               { id: 'projects', label: 'My Projects' },
               { id: 'audio', label: 'My Audio' },
@@ -591,6 +617,78 @@ export default function App() {
             <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-xs text-emerald-200">
               {saveNotice}
             </div>
+          )}
+
+          {activeSection === 'ai-voice' && (
+            <AiVoiceStudioSection
+              serverStatus={serverStatus}
+              showHindiTips={preferences.showHindiTips}
+              savedPersonas={savedPersonas}
+              narrationProjects={narrationProjects}
+              onSavePersona={async (persona) => {
+                await saveVoicePersonaLocal(persona);
+                if (firebaseConfigured && firebaseUser) {
+                  await syncVoicePersonaToCloud(persona).catch(() => undefined);
+                }
+                const all = await listVoicePersonasLocal();
+                setSavedPersonas(all);
+                showToast(`Saved voice persona "${persona.name}"`);
+              }}
+              onDeletePersona={async (id) => {
+                await deleteVoicePersonaLocal(id);
+                if (firebaseConfigured && firebaseUser) {
+                  await deleteVoicePersonaFromCloud(id).catch(() => undefined);
+                }
+                const all = await listVoicePersonasLocal();
+                setSavedPersonas(all);
+              }}
+              onSaveNarrationProject={async (item) => {
+                await saveNarrationProjectLocal(item);
+                if (firebaseConfigured && firebaseUser) {
+                  await syncNarrationProjectToCloud(item).catch(() => undefined);
+                }
+                const all = await listNarrationProjectsLocal();
+                setNarrationProjects(all);
+                showToast('Saved Voice Studio project');
+              }}
+              onDeleteNarrationProject={async (id) => {
+                await deleteNarrationProjectLocal(id);
+                if (firebaseConfigured && firebaseUser) {
+                  await deleteNarrationProjectFromCloud(id).catch(() => undefined);
+                }
+                const all = await listNarrationProjectsLocal();
+                setNarrationProjects(all);
+              }}
+              onSaveAudioToLibrary={handleSaveAudioToLibrary}
+              onSendAudioToReelCreator={(payload) => {
+                setIsPreviewPlaying(false);
+                setPreviewTime(0);
+                updateProject((prev) => ({
+                  ...prev,
+                  isDemo: false,
+                  title: payload.title || prev.title,
+                  shayariText: payload.scriptText || prev.shayariText,
+                  subtitles: payload.scriptText
+                    ? splitShayariIntoSubtitleCues(payload.scriptText, prev.duration)
+                    : prev.subtitles,
+                  voiceover: {
+                    ...prev.voiceover,
+                    source: 'ai_tts',
+                    label: payload.voiceLabel,
+                    audioDataUrl: payload.audioDataUrl,
+                    durationSec: payload.durationSec,
+                    voiceId: payload.voiceId,
+                    gender: payload.gender,
+                    style: payload.style,
+                    speed: payload.speed,
+                    pitch: payload.pitch,
+                  },
+                }));
+                setActiveSection('create');
+                setActiveStep(8);
+                showToast('Attached AI voiceover to your Reel!');
+              }}
+            />
           )}
 
           {activeSection === 'shayari' && (
@@ -892,7 +990,9 @@ export default function App() {
                     audioDataUrl: item.audioDataUrl,
                     durationSec: item.durationSec,
                     voiceId:
-                      item.voiceId === 'uploaded' || item.voiceId === 'recorded'
+                      item.voiceId === 'uploaded' ||
+                      item.voiceId === 'recorded' ||
+                      item.voiceId === 'custom-design'
                         ? prev.voiceover.voiceId
                         : item.voiceId,
                     gender: item.gender,
@@ -990,9 +1090,11 @@ export default function App() {
               }}
               onFirebaseSignOut={signOutNewFirebase}
               onPullCloudProjects={async () => {
-                const [cloudProjects, cloudFavs] = await Promise.all([
+                const [cloudProjects, cloudFavs, cloudPersonas, cloudNarrations] = await Promise.all([
                   fetchProjectsFromCloudFirestore(),
                   fetchFavoriteShayariFromCloud(),
+                  fetchVoicePersonasFromCloud(),
+                  fetchNarrationProjectsFromCloud(),
                 ]);
                 for (const cp of cloudProjects) {
                   await saveProjectLocal(cp);
@@ -1000,12 +1102,23 @@ export default function App() {
                 for (const fav of cloudFavs) {
                   await saveFavoriteShayariLocal(fav);
                 }
-                const [mergedProjects, mergedFavs] = await Promise.all([
-                  listProjectsLocal(),
-                  listFavoriteShayariLocal(),
-                ]);
+                for (const p of cloudPersonas) {
+                  await saveVoicePersonaLocal(p);
+                }
+                for (const np of cloudNarrations) {
+                  await saveNarrationProjectLocal(np);
+                }
+                const [mergedProjects, mergedFavs, mergedPersonas, mergedNarrations] =
+                  await Promise.all([
+                    listProjectsLocal(),
+                    listFavoriteShayariLocal(),
+                    listVoicePersonasLocal(),
+                    listNarrationProjectsLocal(),
+                  ]);
                 setSavedProjects(mergedProjects);
                 setFavoriteShayari(mergedFavs);
+                setSavedPersonas(mergedPersonas);
+                setNarrationProjects(mergedNarrations);
               }}
               onImportChatGptDraft={handleImportChatGptDraft}
             />
