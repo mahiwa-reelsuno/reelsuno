@@ -127,6 +127,43 @@ service cloud.firestore {
         && request.resource.data.updatedAt.size() <= 64;
     }
 
+    // Strict owner-only user profile (never store API keys or secrets here)
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['uid', 'updatedAt'])
+        && request.resource.data.uid == userId
+        && !request.resource.data.keys().hasAny(['apiKey', 'geminiApiKey', 'openaiApiKey', 'secret', 'password'])
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64;
+    }
+
+    // Strict owner-only non-secret connection status metadata (raw keys live encrypted on backend only)
+    match /users/{userId}/connectionMeta/{providerId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && providerId in ['gemini', 'openai']
+        && request.resource.data.ownerId == userId
+        && !request.resource.data.keys().hasAny(['apiKey', 'key', 'secret', 'token'])
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64;
+    }
+
+    // Strict owner-only personal usage summaries
+    match /users/{userId}/usage/{periodKey} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.ownerId == userId
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;

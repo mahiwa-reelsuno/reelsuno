@@ -10,6 +10,7 @@ import {
   PlusCircle,
   Save,
   Settings,
+  ShieldCheck,
   Sparkles,
   Wand2,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ import type {
   ServerCapabilityStatus,
   ShayariTheme,
   StudioPreferences,
+  UserProfileRecord,
   VoiceFeedbackTag,
 } from './types/reel';
 import {
@@ -88,6 +90,7 @@ import {
   deleteProjectFromCloudFirestore,
   deleteSavedAudioFromCloud,
   deleteVoicePersonaFromCloud,
+  ensureUserProfileInFirestore,
   fetchFavoriteShayariFromCloud,
   fetchNarrationProjectsFromCloud,
   fetchProjectsFromCloudFirestore,
@@ -119,6 +122,7 @@ import { MyAudioSection } from './components/sections/MyAudioSection';
 import { FavoriteShayariSection } from './components/sections/FavoriteShayariSection';
 import { AiVoiceStudioSection } from './components/sections/AiVoiceStudioSection';
 import { VoiceDirectorSection } from './components/sections/VoiceDirectorSection';
+import { ConnectionCenterSection } from './components/sections/ConnectionCenterSection';
 import {
   SettingsSection,
   type IncomingChatGptDraft,
@@ -183,6 +187,7 @@ export default function App() {
   // Standalone Firebase Auth state (reelsuno-e37d8)
   const firebaseConfigured = isStandaloneFirebaseConfigured();
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
 
   const refreshServerStatus = useCallback(async () => {
     try {
@@ -202,7 +207,22 @@ export default function App() {
   }, [refreshServerStatus]);
 
   useEffect(() => {
-    const unsub = subscribeToFirebaseAuth((u) => setFirebaseUser(u));
+    const unsub = subscribeToFirebaseAuth((u) => {
+      setFirebaseUser(u);
+      if (u) {
+        ensureUserProfileInFirestore(u)
+          .then((profile) => {
+            setUserProfile(profile);
+            // Automatically open the one-time Connection Center only for first-time setup
+            if (!profile.setupCompleted) {
+              setActiveSection('connections');
+            }
+          })
+          .catch(() => undefined);
+      } else {
+        setUserProfile(null);
+      }
+    });
     return unsub;
   }, []);
 
@@ -546,6 +566,7 @@ export default function App() {
     hindi: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
+    { id: 'connections', label: 'Connection Center', hindi: 'लॉगिन व कनेक्शन', icon: ShieldCheck },
     { id: 'director', label: 'AI Voice Director', hindi: 'क्रिएटिव असिस्टेंट', icon: BrainCircuit },
     { id: 'ai-voice', label: 'AI Voice Studio', hindi: 'आवाज़ व वीडियो डब', icon: Sparkles },
     { id: 'shayari', label: 'Create Shayari', hindi: 'शायरी बनाएँ', icon: Wand2 },
@@ -599,7 +620,17 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setIsPreviewPlaying(false);
+              setActiveSection('connections');
+            }}
+            className="min-h-[40px] px-3 py-2 text-xs font-medium text-violet-200 bg-[#161024] hover:bg-violet-500/20 border border-violet-300/20 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {firebaseUser ? 'Account & Usage' : 'Sign In / Setup'}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -703,6 +734,20 @@ export default function App() {
             <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-xs text-emerald-200">
               {saveNotice}
             </div>
+          )}
+
+          {activeSection === 'connections' && (
+            <ConnectionCenterSection
+              firebaseUser={firebaseUser}
+              userProfile={userProfile}
+              serverStatus={serverStatus}
+              showHindiTips={preferences.showHindiTips}
+              onProfileUpdated={setUserProfile}
+              onFinishSetup={() => {
+                setActiveSection('ai-voice');
+                showToast('Your ReelSuno Studio is Ready!');
+              }}
+            />
           )}
 
           {activeSection === 'director' && (

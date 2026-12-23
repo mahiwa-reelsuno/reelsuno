@@ -22,6 +22,20 @@ import {
   type ServerAiProviderId,
   type ServerProviderMode,
 } from './server/providers';
+import {
+  checkRateLimit,
+  deleteUserProviderKey,
+  getUserProviderMetadata,
+  getUserUsageDashboard,
+  isUsingEphemeralVaultKey,
+  recordUserUsage,
+  saveUserProviderKey,
+  setUserDailyVoiceCharTarget,
+  verifyFirebaseIdToken,
+  verifyGeminiApiKeyLive,
+  verifyOpenAiApiKeyLive,
+  type ConnectionProviderId,
+} from './server/connectionManager';
 
 const execFileAsync = promisify(execFile);
 
@@ -2932,6 +2946,326 @@ SCENES:\n${sanitizedScenes.map((s: { index: number; startSec: number; endSec: nu
       }
     }
   );
+
+  // ══════════════════════════════════════════════════════════════
+  //  REELSUNO AI CONNECTION CENTER (FIREBASE AUTH + ENCRYPTED VAULT)
+  // ══════════════════════════════════════════════════════════════
+
+  const requireVerifiedUser = async (req: Request, res: Response) => {
+    const identity = await verifyFirebaseIdToken(req);
+    if (!identity) {
+      res.status(401).json({
+        error: 'Authentication required. Please sign in with Google or Email/Password first.',
+        errorHindi: 'कृपया पहले Google या Email/Password से लॉगिन करें।',
+      });
+      return null;
+    }
+    return identity;
+  };
+
+  const buildConnectionStatusPayload = (uid: string, email?: string) => {
+    const geminiMeta = getUserProviderMetadata(uid, 'gemini');
+    const openaiMeta = getUserProviderMetadata(uid, 'openai');
+    const ownerGeminiReady = Boolean(getGeminiClients());
+    const ownerOpenAiReady = getOpenAiConfig().configured;
+
+    const gemini = geminiMeta
+      ? {
+          provider: 'gemini' as const,
+          connected: geminiMeta.status === 'Connected',
+          source: 'user_vault' as const,
+          status: geminiMeta.status,
+          maskedKeyHint: geminiMeta.maskedKeyHint,
+          verifiedAt: geminiMeta.verifiedAt,
+          lastCheckedAt: geminiMeta.lastCheckedAt,
+          models: geminiMeta.models,
+          quotaNote: geminiMeta.quotaNote,
+          errorMessage: geminiMeta.errorMessage,
+          errorMessageHindi: geminiMeta.errorMessageHindi,
+        }
+      : ownerGeminiReady
+        ? {
+            provider: 'gemini' as const,
+            connected: true,
+            source: 'server_env' as const,
+            status: 'Connected' as const,
+            models: ['gemini-helium', 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
+            quotaNote: 'Using website owner server-level GEMINI_API_KEY. Optionally connect your own key.',
+          }
+        : {
+            provider: 'gemini' as const,
+            connected: false,
+            source: 'none' as const,
+            status: 'Not Connected' as const,
+            models: [],
+            quotaNote: 'No Gemini API key connected yet.',
+          };
+
+    const openai = openaiMeta
+      ? {
+          provider: 'openai' as const,
+          connected: openaiMeta.status === 'Connected',
+          source: 'user_vault' as const,
+          status: openaiMeta.status,
+          maskedKeyHint: openaiMeta.maskedKeyHint,
+          verifiedAt: openaiMeta.verifiedAt,
+          lastCheckedAt: openaiMeta.lastCheckedAt,
+          models: openaiMeta.models,
+          quotaNote: openaiMeta.quotaNote,
+          errorMessage: openaiMeta.errorMessage,
+          errorMessageHindi: openaiMeta.errorMessageHindi,
+        }
+      : ownerOpenAiReady
+        ? {
+            provider: 'openai' as const,
+            connected: true,
+            source: 'server_env' as const,
+            status: 'Connected' as const,
+            models: [getOpenAiConfig().model],
+            quotaNote: 'Using website owner server-level OPENAI_API_KEY.',
+          }
+        : {
+            provider: 'openai' as const,
+            connected: false,
+            source: 'none' as const,
+            status: 'Not Connected' as const,
+            models: [],
+            quotaNote:
+              'Optional. ChatGPT subscription login does not grant OpenAI API billing/access.',
+          };
+
+    const voiceReady = gemini.connected;
+    const videoReady = ffmpegVideoAvailable && ffprobeAvailable;
+    const canFinishSetup = gemini.connected || openai.connected;
+
+    return {
+      uid,
+      email,
+      persistenceWarning: isUsingEphemeralVaultKey()
+        ? 'Server is running with an ephemeral VAULT_ENCRYPTION_KEY; set VAULT_ENCRYPTION_KEY in production secrets so connected keys persist across restarts.'
+        : undefined,
+      gemini,
+      openai,
+      serverFeatures: {
+        voiceGenerationAvailable: voiceReady,
+        videoProcessingAvailable: videoReady,
+        ffmpegVideoAvailable,
+        ffprobeAvailable,
+        mp3EncoderAvailable,
+      },
+      readinessSummary: {
+        canFinishSetup,
+        headline: canFinishSetup
+          ? 'Your ReelSuno Studio is Ready!'
+          : 'Connect Gemini or OpenAI to unlock AI features.',
+        checks: [
+          {
+            id: 'auth',
+            label: 'User Login & Firebase UID',
+            status: 'Connected' as const,
+            detail: email ? `Verified as ${email}` : `UID ${uid.slice(0, 8)}...`,
+          },
+          {
+            id: 'gemini',
+            label: 'Google Gemini API',
+            status: gemini.status,
+            detail:
+              gemini.source === 'user_vault'
+                ? `Personal key ${gemini.maskedKeyHint || ''} verified`
+                : gemini.source === 'server_env'
+                  ? 'Owner server key ready'
+                  : 'Not connected yet',
+          },
+          {
+            id: 'openai',
+            label: 'OpenAI GPT API (Optional)',
+            status: openai.status,
+            detail:
+              openai.source === 'user_vault'
+                ? `Personal key ${openai.maskedKeyHint || ''} verified`
+                : openai.source === 'server_env'
+                  ? 'Owner server key ready'
+                  : 'Optional — not connected',
+          },
+          {
+            id: 'voice',
+            label: 'Hindi Voice Generation',
+            status: voiceReady ? ('Connected' as const) : ('Not Connected' as const),
+            detail: voiceReady ? 'Gemini TTS ready' : 'Requires Gemini API connection',
+          },
+          {
+            id: 'video',
+            label: 'Video Processing (FFmpeg)',
+            status: videoReady ? ('Connected' as const) : ('Service Unavailable' as const),
+            detail: videoReady
+              ? 'Server-side MP4 & audio mixing ready'
+              : 'FFmpeg unavailable on this host',
+          },
+        ],
+      },
+    };
+  };
+
+  app.get('/api/connection/status', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    res.json(buildConnectionStatusPayload(user.uid, user.email));
+  });
+
+  app.get('/api/connection/readiness', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    if (!checkRateLimit(`readiness:${user.uid}`, 20, 60_000)) {
+      res.status(429).json({
+        error: 'Too many readiness checks. Please wait a minute.',
+        errorHindi: 'बहुत अधिक जांच अनुरोध। कृपया एक मिनट रुककर दोबारा कोशिश करें।',
+      });
+      return;
+    }
+    res.json(buildConnectionStatusPayload(user.uid, user.email));
+  });
+
+  app.post('/api/connection/gemini/connect', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    if (!checkRateLimit(`connect:${user.uid}`, 8, 60_000)) {
+      res.status(429).json({
+        error: 'Too many connection attempts. Please wait a minute.',
+        errorHindi: 'बहुत अधिक प्रयास। कृपया एक मिनट बाद पुनः प्रयास करें।',
+      });
+      return;
+    }
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!apiKey) {
+      res.status(400).json({
+        error: 'Please enter your Gemini API key.',
+        errorHindi: 'कृपया अपनी Gemini API key दर्ज करें।',
+      });
+      return;
+    }
+
+    const result = await verifyGeminiApiKeyLive(apiKey);
+    if (!result.ok) {
+      res.status(result.status === 'Quota Limit' ? 429 : 400).json({
+        ok: false,
+        status: result.status,
+        error: result.error,
+        errorHindi: result.errorHindi,
+      });
+      return;
+    }
+
+    const saved = saveUserProviderKey(user.uid, 'gemini', apiKey, {
+      status: result.status,
+      models: result.models,
+      quotaNote: result.quotaNote,
+    });
+    res.json({
+      ok: true,
+      provider: 'gemini',
+      maskedKeyHint: saved.maskedHint,
+      verifiedAt: saved.verifiedAt,
+      models: result.models,
+      connection: buildConnectionStatusPayload(user.uid, user.email).gemini,
+    });
+  });
+
+  app.post('/api/connection/openai/connect', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    if (!checkRateLimit(`connect:${user.uid}`, 8, 60_000)) {
+      res.status(429).json({
+        error: 'Too many connection attempts. Please wait a minute.',
+        errorHindi: 'बहुत अधिक प्रयास। कृपया एक मिनट बाद पुनः प्रयास करें।',
+      });
+      return;
+    }
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!apiKey) {
+      res.status(400).json({
+        error: 'Please enter your OpenAI API key.',
+        errorHindi: 'कृपया अपनी OpenAI API key दर्ज करें।',
+      });
+      return;
+    }
+
+    const result = await verifyOpenAiApiKeyLive(apiKey);
+    if (!result.ok) {
+      res.status(result.status === 'Quota Limit' ? 429 : 400).json({
+        ok: false,
+        status: result.status,
+        error: result.error,
+        errorHindi: result.errorHindi,
+      });
+      return;
+    }
+
+    const saved = saveUserProviderKey(user.uid, 'openai', apiKey, {
+      status: result.status,
+      models: result.models,
+      quotaNote: result.quotaNote,
+    });
+    res.json({
+      ok: true,
+      provider: 'openai',
+      maskedKeyHint: saved.maskedHint,
+      verifiedAt: saved.verifiedAt,
+      models: result.models,
+      connection: buildConnectionStatusPayload(user.uid, user.email).openai,
+    });
+  });
+
+  app.delete('/api/connection/:provider', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    const provider = sanitizeString(req.params.provider, 20);
+    if (provider !== 'gemini' && provider !== 'openai') {
+      res.status(400).json({ error: 'Invalid provider name.' });
+      return;
+    }
+    deleteUserProviderKey(user.uid, provider as ConnectionProviderId);
+    res.json({ ok: true, status: buildConnectionStatusPayload(user.uid, user.email) });
+  });
+
+  app.get('/api/usage', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    res.json(getUserUsageDashboard(user.uid));
+  });
+
+  app.patch('/api/usage/target', async (req: Request, res: Response) => {
+    const user = await requireVerifiedUser(req, res);
+    if (!user) return;
+    const nextTarget = Number(req.body?.dailyVoiceCharTarget);
+    if (!Number.isFinite(nextTarget)) {
+      res.status(400).json({ error: 'Provide a valid numeric daily target.' });
+      return;
+    }
+    setUserDailyVoiceCharTarget(user.uid, nextTarget);
+    res.json(getUserUsageDashboard(user.uid));
+  });
+
+  // Record optional per-user usage metadata safely when Firebase Bearer token is present (non-blocking)
+  app.post('/api/usage/track', async (req: Request, res: Response) => {
+    const user = await verifyFirebaseIdToken(req);
+    if (!user) {
+      res.json({ ok: false, tracked: false });
+      return;
+    }
+    const raw = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    recordUserUsage(user.uid, {
+      geminiTextRequests: Number(raw.geminiTextRequests || 0),
+      geminiTtsCharacters: Number(raw.geminiTtsCharacters || 0),
+      geminiTtsRequests: Number(raw.geminiTtsRequests || 0),
+      gptInputTokens: Number(raw.gptInputTokens || 0),
+      gptOutputTokens: Number(raw.gptOutputTokens || 0),
+      videoAnalysisRequests: Number(raw.videoAnalysisRequests || 0),
+      voicePreviews: Number(raw.voicePreviews || 0),
+      finalAudioGenerations: Number(raw.finalAudioGenerations || 0),
+      videoRenders: Number(raw.videoRenders || 0),
+    });
+    res.json({ ok: true, tracked: true, usage: getUserUsageDashboard(user.uid) });
+  });
 
   // Clean JSON error handler for Multer upload validation errors
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {

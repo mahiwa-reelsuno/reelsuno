@@ -1,4 +1,5 @@
 export type DashboardSection =
+  | 'connections'
   | 'director'
   | 'ai-voice'
   | 'shayari'
@@ -600,4 +601,86 @@ export interface StudioPreferences {
   defaultDuration: VideoDuration;
   lowEndOptimization: boolean;
   showHindiTips: boolean;
+}
+
+export type ReadinessStatusLabel =
+  | 'Connected'
+  | 'Not Connected'
+  | 'Permission Required'
+  | 'Quota Limit'
+  | 'Service Unavailable';
+
+export interface UserProfileRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  authProvider: 'google' | 'password';
+  setupCompleted: boolean;
+  setupCompletedAt?: string;
+  dailyVoiceCharTarget: number;
+  createdAt: string;
+  lastLoginAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderConnectionStatus {
+  provider: 'gemini' | 'openai';
+  connected: boolean;
+  source: 'user_vault' | 'server_env' | 'none';
+  status: ReadinessStatusLabel;
+  maskedKeyHint?: string;
+  verifiedAt?: string;
+  lastCheckedAt?: string;
+  models: string[];
+  quotaNote: string;
+  errorMessage?: string;
+  errorMessageHindi?: string;
+}
+
+export interface ConnectionCenterStatusResponse {
+  uid: string;
+  email?: string;
+  persistenceWarning?: string;
+  gemini: ProviderConnectionStatus;
+  openai: ProviderConnectionStatus;
+  serverFeatures: {
+    voiceGenerationAvailable: boolean;
+    videoProcessingAvailable: boolean;
+    ffmpegVideoAvailable: boolean;
+    ffprobeAvailable: boolean;
+    mp3EncoderAvailable: boolean;
+  };
+  readinessSummary: {
+    canFinishSetup: boolean;
+    headline: string;
+    checks: Array<{
+      id: string;
+      label: string;
+      status: ReadinessStatusLabel;
+      detail: string;
+    }>;
+  };
+}
+
+export interface UsageCounters {
+  geminiTextRequests: number;
+  geminiTtsCharacters: number;
+  geminiTtsRequests: number;
+  gptInputTokens: number;
+  gptOutputTokens: number;
+  videoAnalysisRequests: number;
+  voicePreviews: number;
+  finalAudioGenerations: number;
+  videoRenders: number;
+}
+
+export interface UserUsageDashboardResponse {
+  uid: string;
+  dailyDate: string;
+  monthlyPeriod: string;
+  dailyVoiceCharTarget: number;
+  targetNote: string;
+  daily: UsageCounters;
+  monthly: UsageCounters;
+  warningLevel: 'none' | 'approaching' | 'reached';
 }

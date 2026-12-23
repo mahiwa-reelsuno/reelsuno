@@ -2,16 +2,21 @@ import { initializeApp, getApps } from 'firebase/app';
 import type { FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import type { Auth, User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getFirestore,
   limit,
@@ -28,6 +33,7 @@ import type {
   NarrationProjectItem,
   ReelProject,
   SavedAudioItem,
+  UserProfileRecord,
 } from '../types/reel';
 
 export const REELSUNO_FIREBASE_DEFAULTS = {
@@ -329,4 +335,176 @@ export async function syncCustomEmotionToCloud(profile: EmotionProfile): Promise
     name: profile.name.slice(0, 120),
     updatedAt: new Date().toISOString(),
   });
+}
+
+// ── Email/Password Auth, ID Token & Connection Center Profile Helpers ──
+export async function signInWithEmailNewFirebase(email: string, password: string): Promise<User> {
+  const services = ensureFirebaseServices();
+  if (!services) {
+    throw new Error(
+      'Firebase Web API Key is missing. Set VITE_FIREBASE_API_KEY for project reelsuno-e37d8 before signing in.'
+    );
+  }
+  const cred = await signInWithEmailAndPassword(services.auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function registerWithEmailNewFirebase(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  const services = ensureFirebaseServices();
+  if (!services) {
+    throw new Error(
+      'Firebase Web API Key is missing. Set VITE_FIREBASE_API_KEY for project reelsuno-e37d8 before creating an account.'
+    );
+  }
+  const cred = await createUserWithEmailAndPassword(services.auth, email.trim(), password);
+  if (displayName?.trim()) {
+    await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 80) }).catch(
+      () => undefined
+    );
+  }
+  return cred.user;
+}
+
+export async function sendPasswordResetNewFirebase(email: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services) {
+    throw new Error('Firebase Web API Key is missing.');
+  }
+  await sendPasswordResetEmail(services.auth, email.trim());
+}
+
+export async function getCurrentUserIdToken(forceRefresh = false): Promise<string | null> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return null;
+  try {
+    return await services.auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureUserProfileInFirestore(user: User): Promise<UserProfileRecord> {
+  const now = new Date().toISOString();
+  const providerId = user.providerData[0]?.providerId;
+  const fallbackProfile: UserProfileRecord = {
+    uid: user.uid,
+    email: user.email || '',
+    displayName: user.displayName || (user.email ? user.email.split('@')[0] : 'ReelSuno Creator'),
+    authProvider: providerId === 'google.com' ? 'google' : 'password',
+    setupCompleted: false,
+    dailyVoiceCharTarget: 5000,
+    createdAt: now,
+    lastLoginAt: now,
+    updatedAt: now,
+  };
+
+  const services = ensureFirebaseServices();
+  if (!services) return fallbackProfile;
+
+  const ref = doc(services.db, 'users', user.uid);
+  const snap = await getDoc(ref);
+  if (snap.exists()) {
+    const existing = snap.data() as Partial<UserProfileRecord>;
+    const merged: UserProfileRecord = {
+      ...fallbackProfile,
+      ...existing,
+      uid: user.uid,
+      email: user.email || existing.email || '',
+      displayName: user.displayName || existing.displayName || fallbackProfile.displayName,
+      lastLoginAt: now,
+      updatedAt: now,
+    };
+    await setDoc(ref, merged, { merge: true });
+    return merged;
+  }
+
+  await setDoc(ref, fallbackProfile);
+  return fallbackProfile;
+}
+
+export async function markUserSetupCompletedInFirestore(
+  uid: string,
+  completed: boolean
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  const now = new Date().toISOString();
+  await setDoc(
+    doc(services.db, 'users', uid),
+    {
+      uid,
+      setupCompleted: completed,
+      ...(completed ? { setupCompletedAt: now } : {}),
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+}
+
+export async function syncConnectionMetaToFirestore(
+  uid: string,
+  provider: 'gemini' | 'openai',
+  meta: { status: string; source: string; maskedKeyHint?: string; verifiedAt?: string }
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  // Strictly non-secret metadata only — raw API keys never enter Firestore
+  await setDoc(doc(services.db, 'users', uid, 'connectionMeta', provider), {
+    ownerId: uid,
+    provider,
+    status: meta.status,
+    source: meta.source,
+    maskedKeyHint: meta.maskedKeyHint || '',
+    verifiedAt: meta.verifiedAt || '',
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function verifyFirebaseConnectivity(uid: string): Promise<{
+  authOk: boolean;
+  firestoreOk: boolean;
+  firestoreMessage: string;
+  storageConfigured: boolean;
+  storageMessage: string;
+}> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) {
+    return {
+      authOk: false,
+      firestoreOk: false,
+      firestoreMessage: 'Sign in first to verify database access.',
+      storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
+      storageMessage: firebaseEnvConfig.storageBucket
+        ? `Bucket configured: ${firebaseEnvConfig.storageBucket}`
+        : 'Storage bucket not configured.',
+    };
+  }
+
+  let firestoreOk = false;
+  let firestoreMessage = '';
+  try {
+    const snap = await getDoc(doc(services.db, 'users', uid));
+    firestoreOk = true;
+    firestoreMessage = snap.exists()
+      ? 'Owner-only Firestore profile read succeeded.'
+      : 'Firestore reachable — profile will be created.';
+  } catch (err) {
+    firestoreOk = false;
+    firestoreMessage =
+      err instanceof Error ? err.message : 'Firestore read permission denied or API disabled.';
+  }
+
+  return {
+    authOk: services.auth.currentUser.uid === uid,
+    firestoreOk,
+    firestoreMessage,
+    storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
+    storageMessage: firebaseEnvConfig.storageBucket
+      ? `Storage bucket configured (${firebaseEnvConfig.storageBucket}). Audio/video blobs stay local unless Storage rules are enabled.`
+      : 'Storage bucket not configured.',
+  };
 }
