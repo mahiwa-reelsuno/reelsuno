@@ -1,0 +1,6 @@
+{
+  "name": "ReelSuno",
+  "description": "Apni Shayari, Apni Awaaz, Apni Reel — Create Hindi and Hinglish Shayari 9:16 vertical MP4 reels with voiceover, royalty-free music, subtitles, and transitions.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,35 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Strict owner-only access for standalone ReelSuno cloud project sync (reelsuno-e37d8)
+    match /users/{userId}/reelProjects/{projectId} {
+      allow read, delete: if request.auth != null && request.auth.uid == userId;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['ownerId', 'title', 'shayariText', 'updatedAt'])
+        && request.resource.data.ownerId == userId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.shayariText is string
+        && request.resource.data.shayariText.size() <= 5000
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64
+        && (
+          !('createdAt' in request.resource.data)
+          || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64)
+        )
+        && (
+          request.method == 'create'
+          || !('ownerId' in resource.data)
+          || request.resource.data.ownerId == resource.data.ownerId
+        );
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

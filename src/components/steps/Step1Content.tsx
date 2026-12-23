@@ -1,0 +1,343 @@
+import React, { useState } from 'react';
+import { RefreshCw, Wand2, FileText, ArrowRight } from 'lucide-react';
+import type { ReelProject, ServerCapabilityStatus, ShayariTheme } from '../../types/reel';
+import {
+  ORIGINAL_STARTER_SHAYARI,
+  SHAYARI_THEMES,
+  splitShayariIntoSubtitleCues,
+} from '../../lib/sampleTemplates';
+
+interface Step1ContentProps {
+  project: ReelProject;
+  serverStatus: ServerCapabilityStatus;
+  showHindiTips: boolean;
+  onChange: (updater: (prev: ReelProject) => ReelProject) => void;
+  onNextStep: () => void;
+}
+
+export const Step1Content: React.FC<Step1ContentProps> = ({
+  project,
+  serverStatus,
+  showHindiTips,
+  onChange,
+  onNextStep,
+}) => {
+  const [scriptChoice, setScriptChoice] = useState<'hindi' | 'hinglish' | 'both'>('hindi');
+  const [topicHint, setTopicHint] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const handleShayariTextChange = (newText: string) => {
+    onChange((prev) => ({
+      ...prev,
+      shayariText: newText,
+      subtitles: splitShayariIntoSubtitleCues(newText, prev.duration),
+    }));
+  };
+
+  const handleGenerateAiShayari = async () => {
+    setErrorMsg('');
+    setStatusMsg('');
+    setIsGenerating(true);
+
+    try {
+      const res = await fetch('/api/ai/shayari', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          theme: project.theme,
+          script: scriptChoice,
+          topic: topicHint.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        shayariText?: string;
+        title?: string;
+        caption?: string;
+        hashtags?: string[];
+        keywords?: string[];
+      };
+
+      if (!res.ok || !data.shayariText) {
+        setErrorMsg(
+          data.error ||
+            'AI Shayari generation is unavailable right now. You can write your own Shayari or load an original starter template below.'
+        );
+        return;
+      }
+
+      onChange((prev) => ({
+        ...prev,
+        isDemo: false,
+        title: data.title || prev.title,
+        shayariText: data.shayariText || '',
+        caption: data.caption || prev.caption,
+        hashtags: data.hashtags && data.hashtags.length > 0 ? data.hashtags : prev.hashtags,
+        keywords: data.keywords && data.keywords.length > 0 ? data.keywords : prev.keywords,
+        subtitles: splitShayariIntoSubtitleCues(data.shayariText || '', prev.duration),
+      }));
+      setStatusMsg('Original Shayari generated and synced to video subtitles.');
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Network error while reaching the AI Shayari endpoint.'
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleInsertOriginalStarter = (theme: ShayariTheme) => {
+    const starter = ORIGINAL_STARTER_SHAYARI[theme];
+    setErrorMsg('');
+    onChange((prev) => ({
+      ...prev,
+      theme,
+      title: starter.title,
+      shayariText: starter.shayariText,
+      caption: starter.caption,
+      hashtags: starter.hashtags,
+      keywords: starter.keywords,
+      subtitles: splitShayariIntoSubtitleCues(
+        starter.shayariText,
+        prev.duration,
+        starter.highlightHint
+      ),
+    }));
+    setStatusMsg(`Loaded original ${theme} starter Shayari for editing.`);
+  };
+
+  return (
+    <div className="space-y-6 min-w-0">
+      <div>
+        <h2 className="text-lg sm:text-xl font-semibold text-white">
+          01. Shayari & Reel Metadata · अपनी शायरी लिखें
+        </h2>
+        {showHindiTips && (
+          <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+            यहाँ अपनी हिंदी या Hinglish शायरी लिखें, या ऊपर से थीम चुनकर नई मौलिक (Original) शायरी जनरेट करें। हर नई लाइन वीडियो में सबटाइटल बनेगी।
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <label className="block text-xs font-medium text-zinc-300">
+          Select Shayari Theme · शायरी की थीम चुनें
+        </label>
+        <div className="flex flex-wrap gap-2">
+          {SHAYARI_THEMES.map(({ theme, labelHindi }) => {
+            const active = project.theme === theme;
+            return (
+              <button
+                key={theme}
+                type="button"
+                onClick={() => onChange((prev) => ({ ...prev, theme }))}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-gradient-to-r from-violet-600 to-pink-600 text-white'
+                    : 'bg-[#171126] border border-violet-300/12 text-zinc-300 hover:text-white hover:border-violet-300/30'
+                }`}
+              >
+                {theme} · {labelHindi}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="p-4 rounded-xl bg-[#161024] border border-violet-300/12 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-zinc-300">
+            <span className="font-semibold text-white">Original Shayari Generator</span>
+            <span className="mx-1.5 text-zinc-500">·</span>
+            <span>
+              {serverStatus.geminiConfigured
+                ? 'Server AI Connected'
+                : 'Server GEMINI_API_KEY Required for Live AI'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 bg-[#0e0a17] p-1 rounded-lg border border-violet-300/10">
+            {(
+              [
+                { id: 'hindi', label: 'हिंदी' },
+                { id: 'hinglish', label: 'Hinglish' },
+                { id: 'both', label: 'Mixed' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setScriptChoice(opt.id)}
+                className={`min-h-[34px] px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  scriptChoice === opt.id
+                    ? 'bg-violet-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col lg:flex-row gap-2.5">
+          <input
+            type="text"
+            value={topicHint}
+            onChange={(e) => setTopicHint(e.target.value)}
+            placeholder="Optional mood hint (e.g., शाम की बारिश, पुराना दोस्त)..."
+            className="flex-1 min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0d0915] border border-violet-300/15 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-violet-400"
+          />
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={handleGenerateAiShayari}
+              disabled={isGenerating}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isGenerating ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Wand2 className="w-4 h-4" />
+              )}
+              <span>{isGenerating ? 'Generating...' : 'Generate Shayari'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleInsertOriginalStarter(project.theme)}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-lg border border-violet-300/20 bg-[#110c1c] hover:bg-violet-500/10 text-zinc-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Load {project.theme} Sample</span>
+            </button>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2">
+            {errorMsg}
+          </p>
+        )}
+        {statusMsg && !errorMsg && (
+          <p className="text-xs text-emerald-300">{statusMsg}</p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="shayari-textarea" className="text-xs font-medium text-zinc-300">
+            Shayari Text (Hindi or Hinglish) · शायरी टेक्स्ट
+          </label>
+          <span className="text-xs text-zinc-500 font-mono-num">
+            {project.shayariText.split(/\n+/).filter((l) => l.trim()).length} lines ·{' '}
+            {project.shayariText.length} chars
+          </span>
+        </div>
+        <textarea
+          id="shayari-textarea"
+          rows={6}
+          value={project.shayariText}
+          onChange={(e) => handleShayariTextChange(e.target.value)}
+          placeholder={
+            'अपनी मौलिक शायरी यहाँ लिखें...\nउदाहरण:\nतेरी एक मुस्कान में ठहर जाती है शाम मेरी,\nबिना कहे भी समझ लेती हैं आँखें बात तेरी।'
+          }
+          className="w-full px-4 py-3 rounded-xl bg-[#0d0915] border border-violet-300/15 text-base leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-violet-400"
+        />
+        <p className="text-[11px] text-zinc-500">
+          Note: Always write or generate original poetry. Never paste copyrighted movie lyrics.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="space-y-1.5">
+          <label htmlFor="reel-title" className="block text-xs font-medium text-zinc-300">
+            Reel Project Title · शीर्षक
+          </label>
+          <input
+            id="reel-title"
+            type="text"
+            value={project.title}
+            onChange={(e) => onChange((prev) => ({ ...prev, title: e.target.value }))}
+            placeholder="e.g., शाम की बारिश"
+            className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0d0915] border border-violet-300/15 text-sm text-zinc-100 focus:outline-none focus:border-violet-400"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="reel-keywords" className="block text-xs font-medium text-zinc-300">
+            Keywords (comma separated) · कीवर्ड्स
+          </label>
+          <input
+            id="reel-keywords"
+            type="text"
+            value={project.keywords.join(', ')}
+            onChange={(e) =>
+              onChange((prev) => ({
+                ...prev,
+                keywords: e.target.value
+                  .split(',')
+                  .map((k) => k.trim())
+                  .filter(Boolean),
+              }))
+            }
+            placeholder="hindi shayari, poetry reel, ehsaas"
+            className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0d0915] border border-violet-300/15 text-sm text-zinc-100 focus:outline-none focus:border-violet-400"
+          />
+        </div>
+
+        <div className="space-y-1.5 md:col-span-2">
+          <label htmlFor="reel-caption" className="block text-xs font-medium text-zinc-300">
+            Reel Caption · इंस्टाग्राम कैप्शन
+          </label>
+          <input
+            id="reel-caption"
+            type="text"
+            value={project.caption}
+            onChange={(e) => onChange((prev) => ({ ...prev, caption: e.target.value }))}
+            placeholder="दिल को छू लेने वाली लाइन..."
+            className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0d0915] border border-violet-300/15 text-sm text-zinc-100 focus:outline-none focus:border-violet-400"
+          />
+        </div>
+
+        <div className="space-y-1.5 md:col-span-2">
+          <label htmlFor="reel-hashtags" className="block text-xs font-medium text-zinc-300">
+            Hashtags (space or comma separated) · हैशटैग्स
+          </label>
+          <input
+            id="reel-hashtags"
+            type="text"
+            value={project.hashtags.join(' ')}
+            onChange={(e) =>
+              onChange((prev) => ({
+                ...prev,
+                hashtags: e.target.value
+                  .split(/[\s,]+/)
+                  .map((h) => (h.startsWith('#') || !h ? h : `#${h}`))
+                  .filter(Boolean),
+              }))
+            }
+            placeholder="#ReelSuno #HindiShayari #ShayariReels"
+            className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-[#0d0915] border border-violet-300/15 text-sm text-zinc-100 focus:outline-none focus:border-violet-400"
+          />
+        </div>
+      </div>
+
+      <div className="flex justify-end pt-3 border-t border-violet-300/10">
+        <button
+          type="button"
+          onClick={onNextStep}
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <span>Next: Add Images · तस्वीरें जोड़ें</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};

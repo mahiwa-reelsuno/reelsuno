@@ -1,0 +1,157 @@
+import { initializeApp, getApps } from 'firebase/app';
+import type { FirebaseApp } from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import type { Auth, User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  getFirestore,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+} from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
+import type { ReelProject } from '../types/reel';
+
+export const REELSUNO_FIREBASE_DEFAULTS = {
+  projectId: 'reelsuno-e37d8',
+  projectNumber: '1009004648950',
+  authDomain: 'reelsuno-e37d8.firebaseapp.com',
+  storageBucket: 'reelsuno-e37d8.firebasestorage.app',
+  messagingSenderId: '1009004648950',
+  appId: '1:1009004648950:web:bd6c2e7174ad45bccc8fd7',
+  hostingSite: 'reelsuno-e37d8',
+} as const;
+
+const firebaseEnvConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || '',
+  authDomain:
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || REELSUNO_FIREBASE_DEFAULTS.authDomain,
+  projectId:
+    import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || REELSUNO_FIREBASE_DEFAULTS.projectId,
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || REELSUNO_FIREBASE_DEFAULTS.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ||
+    REELSUNO_FIREBASE_DEFAULTS.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || REELSUNO_FIREBASE_DEFAULTS.appId,
+};
+
+export function isStandaloneFirebaseConfigured(): boolean {
+  return Boolean(
+    firebaseEnvConfig.apiKey &&
+      firebaseEnvConfig.projectId &&
+      firebaseEnvConfig.appId &&
+      !firebaseEnvConfig.apiKey.startsWith('YOUR_') &&
+      !firebaseEnvConfig.apiKey.startsWith('MY_')
+  );
+}
+
+export function getConfiguredFirebaseProjectId(): string | null {
+  return firebaseEnvConfig.projectId || null;
+}
+
+export function hasFirebaseWebApiKey(): boolean {
+  return Boolean(
+    firebaseEnvConfig.apiKey &&
+      !firebaseEnvConfig.apiKey.startsWith('YOUR_') &&
+      !firebaseEnvConfig.apiKey.startsWith('MY_')
+  );
+}
+
+let appInstance: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let dbInstance: Firestore | null = null;
+
+function ensureFirebaseServices(): { auth: Auth; db: Firestore } | null {
+  if (!isStandaloneFirebaseConfigured()) return null;
+  if (!appInstance) {
+    appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseEnvConfig);
+    authInstance = getAuth(appInstance);
+    dbInstance = getFirestore(appInstance);
+  }
+  return authInstance && dbInstance ? { auth: authInstance, db: dbInstance } : null;
+}
+
+export function subscribeToFirebaseAuth(callback: (user: User | null) => void): () => void {
+  const services = ensureFirebaseServices();
+  if (!services) {
+    callback(null);
+    return () => undefined;
+  }
+  return onAuthStateChanged(services.auth, callback);
+}
+
+export async function signInWithGoogleNewFirebase(): Promise<User> {
+  const services = ensureFirebaseServices();
+  if (!services) {
+    throw new Error('Firebase is not configured yet. Add VITE_FIREBASE_* values for your new Firebase project.');
+  }
+  const provider = new GoogleAuthProvider();
+  const cred = await signInWithPopup(services.auth, provider);
+  return cred.user;
+}
+
+export async function signOutNewFirebase(): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services) return;
+  await signOut(services.auth);
+}
+
+export async function syncProjectToCloudFirestore(project: ReelProject): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) {
+    throw new Error('Sign in with your configured Firebase account before syncing to Firestore.');
+  }
+  const uid = services.auth.currentUser.uid;
+  const docRef = doc(services.db, 'users', uid, 'reelProjects', project.id);
+
+  const cloudSafeSlides = project.slides.map((s) => ({
+    ...s,
+    imageUrl: s.imageUrl.length > 120_000 ? '' : s.imageUrl,
+  }));
+  const cloudSafeVoice = {
+    ...project.voiceover,
+    audioDataUrl: project.voiceover.audioDataUrl.length > 150_000 ? '' : project.voiceover.audioDataUrl,
+  };
+
+  await setDoc(docRef, {
+    ...project,
+    slides: cloudSafeSlides,
+    voiceover: cloudSafeVoice,
+    ownerId: uid,
+    title: project.title.slice(0, 200),
+    shayariText: project.shayariText.slice(0, 5000),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function fetchProjectsFromCloudFirestore(): Promise<ReelProject[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const colRef = collection(services.db, 'users', uid, 'reelProjects');
+  const q = query(colRef, orderBy('updatedAt', 'desc'), limit(50));
+  const snap = await getDocs(q);
+  const results: ReelProject[] = [];
+  snap.forEach((docSnap) => {
+    results.push(docSnap.data() as ReelProject);
+  });
+  return results;
+}
+
+export async function deleteProjectFromCloudFirestore(projectId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await deleteDoc(doc(services.db, 'users', uid, 'reelProjects', projectId));
+}
