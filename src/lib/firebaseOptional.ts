@@ -403,7 +403,9 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
   };
 
   const services = ensureFirebaseServices();
-  if (!services) return fallbackProfile;
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== user.uid) {
+    return fallbackProfile;
+  }
 
   const ref = doc(services.db, 'users', user.uid);
   const snap = await getDoc(ref);
@@ -484,6 +486,18 @@ export async function verifyFirebaseConnectivity(uid: string): Promise<{
     };
   }
 
+  if (services.auth.currentUser.uid !== uid) {
+    return {
+      authOk: false,
+      firestoreOk: false,
+      firestoreMessage: 'Signed-in account UID does not match requested profile.',
+      storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
+      storageMessage: firebaseEnvConfig.storageBucket
+        ? `Bucket configured: ${firebaseEnvConfig.storageBucket}`
+        : 'Storage bucket not configured.',
+    };
+  }
+
   let firestoreOk = false;
   let firestoreMessage = '';
   try {
@@ -491,11 +505,17 @@ export async function verifyFirebaseConnectivity(uid: string): Promise<{
     firestoreOk = true;
     firestoreMessage = snap.exists()
       ? 'Owner-only Firestore profile read succeeded.'
-      : 'Firestore reachable — profile will be created.';
+      : 'Firestore reachable — profile will be created on first save.';
   } catch (err) {
     firestoreOk = false;
-    firestoreMessage =
+    const rawMsg =
       err instanceof Error ? err.message : 'Firestore read permission denied or API disabled.';
+    if (/permission[-_ ]denied|missing or insufficient permissions/i.test(rawMsg)) {
+      firestoreMessage =
+        'Missing or insufficient permissions on reelsuno-e37d8. Deploy updated firestore.rules using: firebase deploy --only firestore:rules --project reelsuno-e37d8';
+    } else {
+      firestoreMessage = rawMsg;
+    }
   }
 
   return {
