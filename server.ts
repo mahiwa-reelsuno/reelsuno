@@ -3288,8 +3288,14 @@ SCENES:\n${sanitizedScenes.map((s: { index: number; startSec: number; endSec: nu
     process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(__dirname, 'dist/index.html'));
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const enableHmr = process.env.ENABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr,
+        ws: enableHmr ? {} : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
