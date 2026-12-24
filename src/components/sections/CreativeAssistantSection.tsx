@@ -110,21 +110,20 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-300" />
-            <span>My AI Creative Assistant</span>
+            <Sparkles className="w-5 h-5 text-amber-400" />
+            <span>Creative Assistant · क्रिएटिव असिस्टेंट</span>
           </h2>
           <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-            Rule-based Hindi & Hinglish creative director running locally in your browser. Learns only
-            your explicitly approved editing preferences — no external AI APIs or model training claims.
+            अपनी रील को हिंदी या Hinglish में एडिट करें — फ़ॉन्ट, रंग, म्यूज़िक, इफ़ेक्ट्स या स्पीड तुरंत बदलें और अपनी पसंद सेव करें।
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenMaker}
-            className="min-h-[38px] px-3.5 py-2 rounded-lg border border-violet-400/25 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200 text-xs font-medium cursor-pointer"
+            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-400/35 bg-amber-500/12 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold cursor-pointer"
           >
-            Open Visual Maker
+            Back to Reel Maker
           </button>
           {history.length > 0 && (
             <button

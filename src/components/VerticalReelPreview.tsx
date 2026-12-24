@@ -203,22 +203,22 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
   };
 
   return (
-    <div className="flex flex-col bg-[#120d1d] border border-violet-300/12 rounded-2xl p-3.5 sm:p-4 w-full min-w-0">
+    <div className="flex flex-col bg-[#141418] border border-white/10 rounded-2xl p-3.5 sm:p-4 w-full min-w-0">
       <div className="flex items-center justify-between gap-2 mb-3">
         <div className="text-xs text-zinc-400 truncate">
-          <span className="font-medium text-zinc-200">Live 9:16 Preview</span>
+          <span className="font-semibold text-zinc-100">Live Preview</span>
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span className="font-mono-num">{project.resolution}</span>
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span className="font-mono-num">{project.duration}s</span>
         </div>
         {isMixingAudio && (
-          <span className="text-[11px] text-violet-300 font-mono-num shrink-0">Syncing...</span>
+          <span className="text-[11px] text-amber-300 shrink-0">Preparing audio</span>
         )}
       </div>
 
       {/* Responsive 9:16 Vertical Viewport */}
-      <div className="relative mx-auto w-full max-w-[260px] sm:max-w-[280px] xl:max-w-[300px] 2xl:max-w-[340px] aspect-[9/16] rounded-xl overflow-hidden bg-[#08050e] border border-violet-300/15">
+      <div className="relative mx-auto w-full max-w-[260px] sm:max-w-[280px] xl:max-w-[300px] 2xl:max-w-[340px] aspect-[9/16] rounded-xl overflow-hidden bg-[#09090b] border border-white/12">
         <canvas
           ref={canvasRef}
           width={540}
@@ -228,12 +228,12 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
         />
 
         {project.slides.length === 0 && !project.shayariText.trim() && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-black/35">
-            <p className="text-sm font-medium text-zinc-100 mb-1">
-              अपनी शायरी और तस्वीरें जोड़ें
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-black/40">
+            <p className="text-sm font-semibold text-zinc-100 mb-1">
+              अपनी शायरी लिखें
             </p>
-            <p className="text-xs text-zinc-400">
-              Enter Shayari in Step 1 and add photos in Step 2 to preview your vertical reel.
+            <p className="text-xs text-zinc-300">
+              शायरी लिखें और &ldquo;Create My Reel with AI&rdquo; दबाएँ — लाइव 9:16 प्रीव्यू यहाँ दिखेगा।
             </p>
           </div>
         )}
@@ -250,7 +250,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
           value={Math.min(currentTime, project.duration)}
           onChange={handleScrub}
           aria-label="Scrub video timeline"
-          className="w-full accent-violet-500 h-2 bg-zinc-800 rounded-lg cursor-pointer"
+          className="w-full accent-amber-500 h-2 bg-zinc-800 rounded-lg cursor-pointer"
         />
 
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -258,7 +258,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
             <button
               type="button"
               onClick={handleTogglePlay}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               <span>{isPlaying ? 'Pause' : 'Play'}</span>
@@ -273,7 +273,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
               }}
               title="Restart from 0:00"
               aria-label="Restart preview"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-violet-300/15 text-zinc-300 hover:text-white hover:bg-violet-500/10 transition-colors cursor-pointer"
+              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-300 hover:text-white hover:border-amber-400/40 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
@@ -283,7 +283,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
               onClick={() => setIsMuted((m) => !m)}
               title={isMuted ? 'Unmute preview' : 'Mute preview'}
               aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-violet-300/15 text-zinc-300 hover:text-white hover:bg-violet-500/10 transition-colors cursor-pointer"
+              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-300 hover:text-white hover:border-amber-400/40 transition-colors cursor-pointer"
             >
               {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
@@ -298,10 +298,10 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
           <button
             type="button"
             onClick={onJumpToExport}
-            className="w-full mt-1 inline-flex items-center justify-center gap-2 min-h-[42px] py-2 px-4 rounded-lg border border-violet-400/25 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+            className="w-full mt-1 inline-flex items-center justify-center gap-2 min-h-[44px] py-2 px-4 rounded-xl border border-amber-400/35 bg-amber-500/12 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
           >
             <Film className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Create & Download MP4 · रील डाउनलोड</span>
+            <span className="truncate">Download MP4 · वीडियो डाउनलोड करें</span>
           </button>
         )}
       </div>

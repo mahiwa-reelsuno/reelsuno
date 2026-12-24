@@ -144,16 +144,16 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
     <div className="space-y-6 min-w-0">
       <div>
         <h2 className="text-lg sm:text-xl font-semibold text-white">
-          08. Render & Download Final MP4 · वीडियो रेंडर और डाउनलोड करें
+          Download Final Video · वीडियो डाउनलोड करें
         </h2>
         {showHindiTips && (
           <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-            क्वालिटी (720p या 1080p) चुनें और &ldquo;Render Video as MP4&rdquo; दबाएँ। आपकी तस्वीरें, शायरी सबटाइटल, आवाज़ और बैकग्राउंड संगीत एक असली 9:16 MP4 फाइल में सेव होंगे।
+            क्वालिटी चुनें और &ldquo;Create &amp; Download Video&rdquo; दबाएँ। आपकी शायरी, एनीमेशन, आवाज़ और संगीत एक असली 9:16 वीडियो में सेव होंगे।
           </p>
         )}
       </div>
 
-      <div className="p-4 sm:p-5 rounded-xl bg-[#161024] border border-violet-300/12 space-y-4">
+      <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-white/10 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {(['720p', '1080p'] as VideoResolution[]).map((res) => {
             const active = project.resolution === res;
@@ -165,8 +165,8 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
                 onClick={() => onChange((prev) => ({ ...prev, resolution: res }))}
                 className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                   active
-                    ? 'bg-violet-600/20 border-pink-500 text-white'
-                    : 'bg-[#110c1c] border-violet-300/12 text-zinc-300 hover:border-violet-300/30'
+                    ? 'bg-amber-500/15 border-amber-400 text-white'
+                    : 'bg-[#0e0e12] border-white/10 text-zinc-300 hover:border-amber-400/35'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-sm font-semibold font-mono-num">
@@ -220,13 +220,13 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
             <button
               type="button"
               onClick={handleStartRenderMp4}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Film className="w-4 h-4" />
               <span>
                 {exportedResult
-                  ? `Re-render MP4 (${project.resolution})`
-                  : `Render Video as MP4 (${project.resolution})`}
+                  ? `Re-create Video (${project.resolution})`
+                  : `Create & Download Video (${project.resolution})`}
               </span>
             </button>
           ) : (
@@ -236,31 +236,31 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
               className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <XCircle className="w-4 h-4" />
-              <span>Cancel Render</span>
+              <span>Cancel</span>
             </button>
           )}
         </div>
       </div>
 
       {isRendering && progress && (
-        <div className="p-4 sm:p-5 rounded-xl bg-[#150f23] border border-violet-400/30 space-y-3">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-amber-400/35 space-y-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-2 text-violet-200 font-medium min-w-0">
-              <Loader2 className="w-4 h-4 animate-spin text-pink-400 shrink-0" />
+            <span className="inline-flex items-center gap-2 text-amber-200 font-medium min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin text-orange-400 shrink-0" />
               <span className="truncate">{progress.detail}</span>
             </span>
             <span className="font-mono-num font-semibold text-white shrink-0">
               {progress.percent}%
             </span>
           </div>
-          <div className="w-full h-2.5 rounded-full bg-[#0b0813] overflow-hidden">
+          <div className="w-full h-2.5 rounded-full bg-[#09090b] overflow-hidden">
             <div
               style={{ width: `${progress.percent}%` }}
-              className="h-full bg-gradient-to-r from-violet-500 to-pink-500 transition-all duration-150"
+              className="h-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-150"
             />
           </div>
           <p className="text-[11px] text-zinc-400">
-            Keep this tab open while encoding frames and audio into your MP4 container.
+            वीडियो बन रहा है — कृपया यह टैब खुला रखें।
           </p>
         </div>
       )}
@@ -279,14 +279,14 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
       )}
 
       {exportedResult && exportedVideoUrl && !isRendering && (
-        <div className="p-4 sm:p-5 rounded-xl bg-[#150f23] border border-emerald-500/35 space-y-4">
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-emerald-500/35 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-emerald-300 text-sm font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
                 {exportedResult.format === 'webm'
-                  ? 'WebM Reel Ready · आपका वीडियो तैयार है!'
-                  : 'MP4 Ready for Download · आपका MP4 तैयार है!'}
+                  ? 'Reel Ready · आपका वीडियो तैयार है!'
+                  : 'MP4 Ready for Download · आपका वीडियो तैयार है!'}
               </span>
             </div>
 
@@ -300,7 +300,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-            <div className="mx-auto w-full max-w-[230px] aspect-[9/16] rounded-xl overflow-hidden bg-black border border-violet-300/20">
+            <div className="mx-auto w-full max-w-[230px] aspect-[9/16] rounded-xl overflow-hidden bg-black border border-white/15">
               <video
                 src={exportedVideoUrl}
                 controls
@@ -318,29 +318,25 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
             <div className="space-y-3">
               <div className="space-y-1 text-xs text-zinc-300">
                 <p>
-                  <span className="text-zinc-500">Project Title:</span>{' '}
+                  <span className="text-zinc-500">Reel Title:</span>{' '}
                   <span className="text-white font-medium">{project.title}</span>
                 </p>
                 <p>
-                  <span className="text-zinc-500">Actual Duration:</span>{' '}
+                  <span className="text-zinc-500">Duration:</span>{' '}
                   <span className="font-mono-num text-white">
-                    {verifiedDurationSec.toFixed(2)} seconds
+                    {verifiedDurationSec.toFixed(2)}s
                   </span>
                 </p>
                 <p>
-                  <span className="text-zinc-500">Actual File Size:</span>{' '}
+                  <span className="text-zinc-500">File Size:</span>{' '}
                   <span className="font-mono-num text-white">
                     {formatBytes(exportedResult.fileSizeBytes)}
                   </span>
                 </p>
                 <p>
-                  <span className="text-zinc-500">Container:</span>{' '}
+                  <span className="text-zinc-500">Format:</span>{' '}
                   <span className="text-white">
-                    {exportedResult.encoderUsed === 'webcodecs-h264-aac'
-                      ? 'ISO MP4 (H.264 + AAC via WebCodecs)'
-                      : exportedResult.encoderUsed === 'ffmpeg-wasm-mp4'
-                        ? 'ISO MP4 (FFmpeg WASM)'
-                        : 'WebM (Browser MediaRecorder Fallback)'}
+                    {exportedResult.format === 'webm' ? 'WebM Vertical Video (9:16)' : 'MP4 Vertical Video (9:16)'}
                   </span>
                 </p>
               </div>
@@ -348,7 +344,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
               <button
                 type="button"
                 onClick={handleTriggerDownload}
-                className="w-full inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>
@@ -357,10 +353,10 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
               </button>
 
               {project.caption && (
-                <div className="p-3 rounded-lg bg-[#0d0915] border border-violet-300/10 text-xs text-zinc-300 space-y-1 break-words">
+                <div className="p-3 rounded-xl bg-[#0c0c0f] border border-white/10 text-xs text-zinc-300 space-y-1 break-words">
                   <div className="text-[11px] text-zinc-500">Ready Caption & Hashtags:</div>
                   <p>{project.caption}</p>
-                  <p className="text-violet-300">{project.hashtags.join(' ')}</p>
+                  <p className="text-amber-300">{project.hashtags.join(' ')}</p>
                 </div>
               )}
             </div>
@@ -368,15 +364,15 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
         </div>
       )}
 
-      <div className="flex items-center justify-start pt-3 border-t border-violet-300/10">
+      <div className="flex items-center justify-start pt-3 border-t border-white/10">
         <button
           type="button"
           disabled={isRendering}
           onClick={onPrevStep}
-          className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-lg border border-violet-300/20 text-zinc-300 hover:text-white disabled:opacity-40 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-white/12 text-zinc-300 hover:text-white disabled:opacity-40 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Timeline Editor</span>
+          <span>Back to Reel Maker</span>
         </button>
       </div>
     </div>

@@ -10,7 +10,7 @@
 
   html {
     font-family: var(--font-sans);
-    background-color: #0a0710;
+    background-color: #0c0c0f;
     color: #f4f4f5;
     color-scheme: dark;
     overflow-x: clip;
@@ -32,21 +32,21 @@
   }
 }
 
-/* Subtle custom dark scrollbars for timeline & studio panels */
+/* Subtle custom dark charcoal scrollbars for studio panels */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0f0a19;
+  background: #101014;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2b1f42;
+  background: #2b2b34;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #443168;
+  background: #b45309;
 }

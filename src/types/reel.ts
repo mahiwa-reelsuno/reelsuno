@@ -163,7 +163,26 @@ export type ParticleKind =
 export type VideoResolution = '720p' | '1080p';
 export type VideoDuration = 15 | 30 | 45 | 60;
 
-export type ReelTemplateId = 'Romantic' | 'Sad' | 'Royal' | 'Cinematic';
+export type BuiltInTemplateId =
+  | 'romantic-rose-garden'
+  | 'rainy-memories'
+  | 'broken-heart'
+  | 'golden-royal'
+  | 'dark-attitude'
+  | 'cinematic-motivation'
+  | 'dreamy-night'
+  | 'nature-mountains'
+  | 'neon-city'
+  | 'minimal-poetry'
+  | 'trending-lyrics';
+
+export type ReelTemplateId =
+  | 'ai-auto'
+  | BuiltInTemplateId
+  | 'Romantic'
+  | 'Sad'
+  | 'Royal'
+  | 'Cinematic';
 
 export type SlideEffect = 'zoom-in' | 'zoom-out' | 'fade' | 'slow-motion' | 'pan-up';
 export type SlideTransition = 'crossfade' | 'slide-up' | 'zoom-dissolve' | 'soft-flash';

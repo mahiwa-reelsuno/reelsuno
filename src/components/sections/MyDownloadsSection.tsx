@@ -60,8 +60,8 @@ function DownloadCard({
   });
 
   return (
-    <article className="rounded-2xl overflow-hidden bg-[#120d1d] border border-violet-300/12 flex flex-col min-w-0">
-      <div className="bg-[#08050d] flex items-center justify-center aspect-[9/12] sm:aspect-[9/13] overflow-hidden">
+    <article className="rounded-2xl overflow-hidden bg-[#141418] border border-zinc-800 flex flex-col min-w-0">
+      <div className="bg-[#09090b] flex items-center justify-center aspect-[9/12] sm:aspect-[9/13] overflow-hidden">
         {videoUrl && (
           <video
             src={videoUrl}
@@ -88,10 +88,10 @@ function DownloadCard({
           <div className="text-[11px] text-zinc-500 mt-1 flex items-center justify-between gap-2">
             <span>
               {item.encoderUsed === 'webcodecs-h264-aac'
-                ? 'H.264 / AAC MP4'
+                ? 'HD MP4 Video'
                 : item.encoderUsed === 'mediarecorder-webm'
-                  ? 'MediaRecorder WebM'
-                  : 'FFmpeg WASM MP4'}
+                  ? 'WebM Video'
+                  : 'MP4 Video'}
             </span>
             <span className="truncate">{createdLabel}</span>
           </div>
@@ -101,7 +101,7 @@ function DownloadCard({
           <button
             type="button"
             onClick={handleDownload}
-            className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-xs font-semibold text-white transition-colors cursor-pointer"
+            className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-zinc-950 transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Download {item.format === 'webm' || item.encoderUsed === 'mediarecorder-webm' ? 'WebM' : 'MP4'}</span>
@@ -112,7 +112,7 @@ function DownloadCard({
             disabled={deleting}
             title="Remove download"
             aria-label={`Delete rendered MP4 ${item.projectTitle}`}
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-rose-400/15 bg-[#161024] hover:bg-rose-500/15 text-zinc-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-rose-400/20 bg-[#1a1a20] hover:bg-rose-500/15 text-zinc-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -129,41 +129,41 @@ export function MyDownloadsSection({
 }: MyDownloadsSectionProps) {
   return (
     <div className="space-y-6 min-w-0">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-violet-300/12">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-zinc-800">
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-semibold text-white">
-            My Downloads <span className="text-zinc-500 text-base font-normal">· मेरे डाउनलोड्स</span>
+            My Downloads <span className="text-amber-300/75 text-base font-normal">· मेरे डाउनलोड्स</span>
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Rendered 9:16 MP4 reels stored locally in your browser so you can replay or download them anytime.
+            Aapki banayi hui 9:16 Shayari reels yahan saved rehti hain — kabhi bhi play ya download karein.
           </p>
         </div>
 
         <button
           type="button"
           onClick={onGoToCreator}
-          className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-xs font-bold text-zinc-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <PlusCircle className="w-3.5 h-3.5" />
-          <span>Render New MP4</span>
+          <span>Create New Reel</span>
         </button>
       </div>
 
       {downloads.length === 0 ? (
-        <div className="p-8 sm:p-12 rounded-2xl bg-[#120d1d] border border-violet-300/12 text-center space-y-4">
-          <Film className="w-10 h-10 text-violet-400/70 mx-auto" />
+        <div className="p-8 sm:p-12 rounded-2xl bg-[#141418] border border-zinc-800 text-center space-y-4">
+          <Film className="w-10 h-10 text-amber-400/75 mx-auto" />
           <div className="space-y-1">
-            <h2 className="text-base font-semibold text-white">No rendered MP4 files yet</h2>
+            <h2 className="text-base font-semibold text-white">Abhi koi downloaded reel nahi hai</h2>
             <p className="text-sm text-zinc-400 max-w-md mx-auto">
-              Finish editing your Shayari reel and export in Step 8 to save real playable MP4 videos here.
+              Shayari Reel Maker mein apni reel banakar Download MP4 par click karein — aapki video yahan save ho jayegi.
             </p>
           </div>
           <button
             type="button"
             onClick={onGoToCreator}
-            className="min-h-[42px] px-4 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 text-xs font-semibold text-white cursor-pointer"
+            className="min-h-[42px] px-4 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 text-xs font-bold text-zinc-950 cursor-pointer"
           >
-            Go to Export MP4
+            Go to Reel Maker
           </button>
         </div>
       ) : (

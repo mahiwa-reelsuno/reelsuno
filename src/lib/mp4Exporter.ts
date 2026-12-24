@@ -224,7 +224,7 @@ let cachedFfmpegInstance: FFmpeg | null = null;
 
 async function getLoadedFfmpeg(onProgress: (info: RenderProgressInfo) => void): Promise<FFmpeg> {
   if (cachedFfmpegInstance && cachedFfmpegInstance.loaded) return cachedFfmpegInstance;
-  onProgress({ percent: 14, phase: 'preparing', detail: 'Loading local FFmpeg.wasm MP4 engine...' });
+  onProgress({ percent: 14, phase: 'preparing', detail: 'Preparing MP4 video engine...' });
   const ffmpeg = new FFmpeg();
   const baseURL = `${window.location.origin}/ffmpeg`;
   const coreURL = await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript');
@@ -415,7 +415,7 @@ async function encodeWithMediaRecorderWebm(
       onProgress({
         percent: Math.min(96, Math.round(14 + (t / project.duration) * 82)),
         phase: 'encoding-frames',
-        detail: `Recording WebM fallback (${t.toFixed(1)}s / ${project.duration}s)...`,
+        detail: `Finalizing video (${t.toFixed(1)}s / ${project.duration}s)...`,
       });
       if (elapsedMs >= durationMs) {
         if (recorder.state !== 'inactive') recorder.stop();

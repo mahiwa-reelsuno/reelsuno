@@ -469,8 +469,8 @@ export function processCreativeAssistantCommand(
       const detected = detectEmotionFromText(project.shayariText, project.emotion || 'romantic');
       const preset = EMOTION_PRESETS[detected.emotion];
       return {
-        replyText: `Maine aapki Shayari padhi! Yeh mujhe "${preset.label} (${preset.labelHindi})" mood ki lag rahi hai (${Math.round(detected.confidence * 100)}% keyword match).\n\nSuggested look: ${preset.lighting}, ${preset.particleType.replace('-', ' ')} effect, aur "${preset.fontFamily}" font. Aap seedhe bol sakte hain:\n• "Music thoda kam karo"\n• "Shayari ka text bada rakho aur golden glow lagao"\n• "Sad rain effect lagao"\n• "30 second ki reel banao"`,
-        reason: `Local rule-based keyword scan${detected.matchedKeywords.length ? ` matched: ${detected.matchedKeywords.join(', ')}` : ' used your active mood'}.`,
+        replyText: `मैंने आपकी शायरी पढ़ी! यह "${preset.label} (${preset.labelHindi})" मूड की लग रही है।\n\nSuggested look: ${preset.lighting}, ${preset.particleType.replace('-', ' ')} इफ़ेक्ट और "${preset.fontFamily}" फ़ॉन्ट। आप सीधे लिख सकते हैं:\n• "Music thoda kam karo"\n• "Shayari ka text bada rakho aur golden glow lagao"\n• "Sad rain effect lagao"\n• "30 second ki reel banao"`,
+        reason: `Shayari emotion analysis${detected.matchedKeywords.length ? ` (${detected.matchedKeywords.join(', ')})` : ''}.`,
         actionsApplied: [],
         pendingProposals: [],
       };
@@ -478,8 +478,8 @@ export function processCreativeAssistantCommand(
 
     return {
       replyText:
-        'Main aapka rule-based Creative Assistant hoon (bina kisi external Gemini/GPT API ke). Pehle Shayari likhein ya paste karein, ya koi editing command bolein:\n• "Music thoda kam karo"\n• "Shayari ka text bada rakho aur golden glow lagao"\n• "Romantic rose petals lagao"\n• "Mukta font aur fade transition lagao"\n• "Voice aur music balance rakho"',
-      reason: 'Ready locally inside your browser with personal preference memory.',
+        'नमस्ते! मैं आपका ReelSuno Creative Assistant हूँ। पहले शायरी लिखें या कोई आसान कमांड बोलें:\n• "Music thoda kam karo"\n• "Shayari ka text bada rakho aur golden glow lagao"\n• "Romantic rose petals lagao"\n• "Mukta font aur fade transition lagao"\n• "Voice aur music balance rakho"',
+      reason: 'Ready in your browser with your personal style preferences.',
       actionsApplied: [],
       pendingProposals: [],
     };

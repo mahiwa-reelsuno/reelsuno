@@ -3,11 +3,12 @@ import type {
   ReelEmotion,
   ReelProject,
   ReelSlide,
+  ReelTemplateId,
   SubtitleCue,
   TextAnimationStyle,
   WordKineticPlan,
 } from '../types/reel';
-import { EMOTION_PRESETS } from './creativeDirector';
+import { EMOTION_PRESETS, getBuiltInTemplateById } from './creativeDirector';
 import { renderEmotionLightingOverlay, renderParticleEffects } from './effectsRenderer';
 
 export class ImageBitmapCache {
@@ -106,10 +107,15 @@ function drawAnimatedGradientBg(
   canvasW: number,
   canvasH: number,
   colors: [string, string, string],
-  timeSec: number
+  timeSec: number,
+  templateId?: ReelTemplateId,
+  emotion: ReelEmotion = 'romantic'
 ): void {
-  const driftX = Math.sin(timeSec * 0.22) * canvasW * 0.14;
-  const driftY = Math.cos(timeSec * 0.18) * canvasH * 0.1;
+  const s = canvasW / 1080;
+  const resolved = getBuiltInTemplateById(templateId, emotion);
+  const driftX = Math.sin(timeSec * 0.22) * canvasW * 0.12;
+  const driftY = Math.cos(timeSec * 0.18) * canvasH * 0.08;
+
   const grad = ctx.createRadialGradient(
     canvasW * 0.5 + driftX,
     canvasH * 0.34 + driftY,
@@ -123,6 +129,138 @@ function drawAnimatedGradientBg(
   grad.addColorStop(1, colors[2]);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvasW, canvasH);
+
+  ctx.save();
+  switch (resolved.id) {
+    case 'nature-mountains': {
+      // Soft moonlight halo behind layered misty ridges
+      const moonGrad = ctx.createRadialGradient(
+        canvasW * 0.52,
+        canvasH * 0.24,
+        8 * s,
+        canvasW * 0.52,
+        canvasH * 0.24,
+        240 * s
+      );
+      moonGrad.addColorStop(0, 'rgba(253, 230, 138, 0.36)');
+      moonGrad.addColorStop(0.5, 'rgba(110, 231, 183, 0.12)');
+      moonGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      ctx.fillStyle = moonGrad;
+      ctx.fillRect(0, 0, canvasW, canvasH * 0.55);
+
+      const ridgeSets = [
+        { baseY: canvasH * 0.62, amp: 95 * s, color: 'rgba(10, 46, 39, 0.72)', phase: 0.4 },
+        { baseY: canvasH * 0.72, amp: 85 * s, color: 'rgba(6, 30, 26, 0.86)', phase: 1.7 },
+        { baseY: canvasH * 0.82, amp: 70 * s, color: 'rgba(4, 16, 14, 0.96)', phase: 3.1 },
+      ];
+      for (const r of ridgeSets) {
+        ctx.fillStyle = r.color;
+        ctx.beginPath();
+        ctx.moveTo(0, canvasH);
+        for (let x = 0; x <= canvasW; x += 36 * s) {
+          const n =
+            Math.sin(x * 0.0045 + r.phase + timeSec * 0.05) * r.amp +
+            Math.cos(x * 0.011 - r.phase) * (r.amp * 0.42);
+          ctx.lineTo(x, r.baseY - Math.abs(n));
+        }
+        ctx.lineTo(canvasW, canvasH);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'neon-city': {
+      // Distant glowing city skyline blocks + blurred warm/cyan reflections
+      const buildingWidths = [74, 58, 92, 64, 108, 68, 86, 62, 96, 72, 80, 90, 76, 88];
+      let bx = -20 * s;
+      ctx.fillStyle = 'rgba(7, 9, 16, 0.78)';
+      buildingWidths.forEach((bw, idx) => {
+        const w = bw * s;
+        const h = (180 + ((idx * 97) % 240)) * s;
+        const by = canvasH * 0.84 - h;
+        ctx.fillRect(bx, by, w - 4 * s, h + canvasH * 0.2);
+
+        // Soft glowing neon edge window band
+        const accent = idx % 2 === 0 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(249, 115, 22, 0.26)';
+        ctx.fillStyle = accent;
+        ctx.fillRect(bx + 10 * s, by + 18 * s, Math.max(8 * s, w - 24 * s), 6 * s);
+        ctx.fillStyle = 'rgba(7, 9, 16, 0.78)';
+        bx += w;
+      });
+      // Wet street neon reflection
+      const roadGrad = ctx.createLinearGradient(0, canvasH * 0.78, 0, canvasH);
+      roadGrad.addColorStop(0, 'rgba(249, 115, 22, 0.16)');
+      roadGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.12)');
+      roadGrad.addColorStop(1, 'rgba(6, 7, 11, 0.92)');
+      ctx.fillStyle = roadGrad;
+      ctx.fillRect(0, canvasH * 0.78, canvasW, canvasH * 0.22);
+      break;
+    }
+
+    case 'dreamy-night': {
+      // Soft glowing moon orb + subtle twinkling starfield
+      const mx = canvasW * 0.72;
+      const my = canvasH * 0.21;
+      const mGlow = ctx.createRadialGradient(mx, my, 12 * s, mx, my, 210 * s);
+      mGlow.addColorStop(0, 'rgba(254, 243, 199, 0.48)');
+      mGlow.addColorStop(0.35, 'rgba(251, 191, 36, 0.16)');
+      mGlow.addColorStop(1, 'rgba(13, 16, 34, 0)');
+      ctx.fillStyle = mGlow;
+      ctx.fillRect(0, 0, canvasW, canvasH * 0.55);
+
+      for (let i = 0; i < 42; i++) {
+        const sx = (((i * 193.7) % 100) / 100) * canvasW;
+        const sy = (((i * 317.3) % 62) / 100) * canvasH;
+        const twinkle = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(timeSec * 1.8 + i));
+        const sr = (1.5 + (i % 3) * 1.1) * s;
+        ctx.fillStyle = `rgba(254, 243, 199, ${twinkle * 0.7})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'golden-royal': {
+      // Royal arch frame halo
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.20)';
+      ctx.lineWidth = Math.max(1.5, 2.2 * s);
+      ctx.beginPath();
+      ctx.arc(canvasW * 0.5, canvasH * 0.46, canvasW * 0.36, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.14)';
+      ctx.beginPath();
+      ctx.arc(canvasW * 0.5, canvasH * 0.46, canvasW * 0.41, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+
+    case 'minimal-poetry': {
+      // Clean editorial hairline frame with warm matte corner sheen
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.22)';
+      ctx.lineWidth = Math.max(1, 2 * s);
+      ctx.strokeRect(canvasW * 0.08, canvasH * 0.07, canvasW * 0.84, canvasH * 0.86);
+      break;
+    }
+
+    case 'trending-lyrics': {
+      // Sweeping diagonal saffron-gold cinema light beam
+      const sweepX = canvasW * (0.2 + 0.6 * (0.5 + 0.5 * Math.sin(timeSec * 0.55)));
+      const beam = ctx.createLinearGradient(sweepX - 240 * s, 0, sweepX + 240 * s, canvasH);
+      beam.addColorStop(0, 'rgba(249, 115, 22, 0)');
+      beam.addColorStop(0.5, 'rgba(251, 191, 36, 0.16)');
+      beam.addColorStop(1, 'rgba(249, 115, 22, 0)');
+      ctx.fillStyle = beam;
+      ctx.fillRect(0, 0, canvasW, canvasH);
+      break;
+    }
+
+    default:
+      break;
+  }
+  ctx.restore();
 }
 
 function drawSlideWithMotion(
@@ -136,14 +274,24 @@ function drawSlideWithMotion(
   offsetY = 0,
   extraScale = 1,
   timeSec = 0,
-  fallbackColors: [string, string, string] = ['#160d29', '#291548', '#0c0814'],
-  videoEl?: HTMLVideoElement | null
+  fallbackColors: [string, string, string] = ['#141418', '#2a1d10', '#0b0b0e'],
+  videoEl?: HTMLVideoElement | null,
+  templateId?: ReelTemplateId,
+  emotion: ReelEmotion = 'romantic'
 ): void {
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
 
   if (slide.mediaType === 'gradient') {
-    drawAnimatedGradientBg(ctx, canvasW, canvasH, slide.gradientColors || fallbackColors, timeSec);
+    drawAnimatedGradientBg(
+      ctx,
+      canvasW,
+      canvasH,
+      slide.gradientColors || fallbackColors,
+      timeSec,
+      templateId,
+      emotion
+    );
     ctx.restore();
     return;
   }
@@ -165,7 +313,15 @@ function drawSlideWithMotion(
       : img?.naturalHeight || 0;
 
   if (!drawSource || srcW === 0 || srcH === 0) {
-    drawAnimatedGradientBg(ctx, canvasW, canvasH, slide.gradientColors || fallbackColors, timeSec);
+    drawAnimatedGradientBg(
+      ctx,
+      canvasW,
+      canvasH,
+      slide.gradientColors || fallbackColors,
+      timeSec,
+      templateId,
+      emotion
+    );
     ctx.restore();
     return;
   }
@@ -877,7 +1033,15 @@ export function renderReelFrame(
   const active = findSlideAtTime(project.slides, timeSec);
 
   if (!active) {
-    drawAnimatedGradientBg(ctx, canvasW, canvasH, preset.gradientColors, timeSec);
+    drawAnimatedGradientBg(
+      ctx,
+      canvasW,
+      canvasH,
+      preset.gradientColors,
+      timeSec,
+      project.reelTemplate,
+      activeEmotion
+    );
   } else {
     const currImg = imageCache.getSync(active.currentSlide.imageUrl);
 
@@ -887,11 +1051,11 @@ export function renderReelFrame(
       const trans = activeKineticLine?.sceneTransition || active.currentSlide.transition;
 
       if (trans === 'slide-up') {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t * 0.4, -t * canvasH * 0.18, 1, timeSec, preset.gradientColors, bgVideoEl);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, (1 - t) * canvasH, 1, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t * 0.4, -t * canvasH * 0.18, 1, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, (1 - t) * canvasH, 1, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
       } else if (trans === 'zoom-dissolve') {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t, 0, 1 + t * 0.18, timeSec, preset.gradientColors, bgVideoEl);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1.12 - t * 0.12, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t, 0, 1 + t * 0.18, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1.12 - t * 0.12, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
       } else if (trans === 'soft-flash') {
         drawSlideWithMotion(
           ctx,
@@ -905,17 +1069,19 @@ export function renderReelFrame(
           1,
           timeSec,
           preset.gradientColors,
-          bgVideoEl
+          bgVideoEl,
+          project.reelTemplate,
+          activeEmotion
         );
         const flashAlpha = (1 - Math.abs(t - 0.5) * 2) * 0.48;
         ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
         ctx.fillRect(0, 0, canvasW, canvasH);
       } else {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
       }
     } else {
-      drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
+      drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl, project.reelTemplate, activeEmotion);
     }
   }
 

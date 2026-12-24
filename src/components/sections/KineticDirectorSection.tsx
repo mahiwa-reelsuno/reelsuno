@@ -926,11 +926,10 @@ export const KineticDirectorSection: React.FC<KineticDirectorSectionProps> = ({
         </>
       )}
 
-      <div className="p-3.5 rounded-xl bg-[#120d1d] border border-violet-300/10 text-[11px] text-zinc-400 leading-relaxed">
-        <strong className="text-zinc-200">Local Engine Note:</strong> Emotion understanding, word
-        importance ranking, visual silence, and beat/pause sync run deterministically inside your
-        browser via Web Audio API and Canvas 2D — zero Gemini, GPT, or external AI APIs. For deep
-        poetic nuances or complex mixed music tracks, you can fine-tune any individual word above.
+      <div className="p-3.5 rounded-xl bg-[#141418] border border-amber-500/15 text-[11px] text-zinc-400 leading-relaxed">
+        <strong className="text-amber-300">Tip:</strong> AI emotion detection, important-word
+        highlighting, visual pauses, and beat/voice timing run automatically inside your browser.
+        You can fine-tune any individual word above whenever you like.
       </div>
     </div>
   );

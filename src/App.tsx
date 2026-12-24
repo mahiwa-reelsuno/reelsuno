@@ -104,14 +104,14 @@ const NAV_ITEMS: Array<{
   hindi: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'assistant', label: 'My AI Creative Assistant', hindi: 'क्रिएटिव असिस्टेंट', icon: Sparkles },
-  { id: 'maker', label: 'Shayari Visual Maker', hindi: 'शायरी रील मेकर', icon: Film },
+  { id: 'maker', label: 'Shayari Reel Maker', hindi: 'शायरी रील मेकर', icon: Film },
   { id: 'kinetic', label: 'Kinetic AI Director', hindi: 'काइनेटिक डायरेक्टर', icon: Wand2 },
-  { id: 'music', label: 'Music & Audio Studio', hindi: 'म्यूज़िक स्टूडियो', icon: Music },
-  { id: 'voice', label: 'Voice Upload Studio', hindi: 'आवाज़ स्टूडियो', icon: Mic },
-  { id: 'projects', label: 'My Reel Projects', hindi: 'मेरे प्रोजेक्ट्स', icon: FolderOpen },
-  { id: 'learning', label: 'My Learning Preferences', hindi: 'मेरी पसंद मेमोरी', icon: Brain },
-  { id: 'library', label: 'Background & Effects', hindi: 'बैकग्राउंड व इफ़ेक्ट्स', icon: Palette },
+  { id: 'music', label: 'Music & Audio', hindi: 'म्यूज़िक स्टूडियो', icon: Music },
+  { id: 'voice', label: 'Voice Upload', hindi: 'आवाज़ अपलोड', icon: Mic },
+  { id: 'library', label: 'Templates & Effects', hindi: 'टेम्पलेट व इफ़ेक्ट्स', icon: Palette },
+  { id: 'assistant', label: 'Creative Assistant', hindi: 'क्रिएटिव असिस्टेंट', icon: Sparkles },
+  { id: 'projects', label: 'My Saved Reels', hindi: 'मेरे प्रोजेक्ट्स', icon: FolderOpen },
+  { id: 'learning', label: 'My Preferences', hindi: 'मेरी पसंद', icon: Brain },
   { id: 'account', label: 'Account Settings', hindi: 'अकाउंट सेटिंग्स', icon: Settings },
 ];
 
@@ -527,24 +527,33 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const handleStartPreview = useCallback(() => {
+    setCurrentTime(0);
+    setIsPlaying(true);
+    const el = document.getElementById('live-reel-preview');
+    if (el && window.innerWidth < 1280) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+
   const showPreview =
     ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
     studioPanelMode !== 'default';
 
-  const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeSection) || NAV_ITEMS[1];
+  const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeSection) || NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen bg-[#08050f] text-zinc-100 flex flex-col lg:flex-row overflow-x-hidden">
+    <div className="min-h-screen bg-[#0c0c0f] text-zinc-100 flex flex-col lg:flex-row overflow-x-hidden">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 shrink-0 bg-[#0d0817] border-r border-violet-300/10 sticky top-0 h-screen">
-        <div className="p-5 border-b border-violet-300/10">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 shrink-0 bg-[#111115] border-r border-white/10 sticky top-0 h-screen">
+        <div className="p-5 border-b border-white/10">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 via-pink-500 to-amber-400 flex items-center justify-center text-white font-bold text-sm shadow-lg shadow-pink-500/20">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-amber-500 flex items-center justify-center text-zinc-950 font-extrabold text-sm shadow-lg shadow-orange-500/20">
               RS
             </div>
             <div className="min-w-0">
               <div className="text-base font-bold text-white tracking-tight">ReelSuno</div>
-              <div className="text-[10px] text-pink-300/90 truncate">
+              <div className="text-[11px] text-amber-300/90 truncate">
                 Apni Shayari, Apni Awaaz, Apni Reel.
               </div>
             </div>
@@ -562,11 +571,11 @@ export default function App() {
                 onClick={() => handleNavigate(item.id)}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
                   active
-                    ? 'bg-gradient-to-r from-violet-600/30 to-pink-600/20 border border-pink-400/35 text-white'
-                    : 'text-zinc-400 hover:text-white hover:bg-violet-500/10 border border-transparent'
+                    ? 'bg-gradient-to-r from-amber-500/20 to-orange-500/12 border border-amber-400/40 text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.04] border border-transparent'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-pink-300' : 'text-zinc-400'}`} />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-amber-400' : 'text-zinc-400'}`} />
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate">{item.label}</div>
                   <div className="text-[10px] text-zinc-500 truncate">{item.hindi}</div>
@@ -576,42 +585,42 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-violet-300/10 space-y-2">
+        <div className="p-3 border-t border-white/10 space-y-2">
           <button
             type="button"
             onClick={() => setStudioPanelMode('export')}
-            className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-xs font-semibold text-white cursor-pointer"
+            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-xs font-bold text-zinc-950 cursor-pointer"
           >
             <Film className="w-4 h-4" />
-            <span>Export 9:16 Video</span>
+            <span>Download 9:16 Video</span>
           </button>
           <button
             type="button"
             onClick={() => handleNavigate('account')}
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-[#130d21] border border-violet-300/12 text-xs text-zinc-300 hover:text-white cursor-pointer"
+            className="w-full min-h-[40px] flex items-center gap-2 px-3 py-2 rounded-xl bg-[#18181d] border border-white/10 text-xs text-zinc-300 hover:text-white cursor-pointer"
           >
-            <UserCircle2 className="w-4 h-4 text-violet-400 shrink-0" />
+            <UserCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
             <span className="truncate">
-              {firebaseUser ? userProfile?.displayName || firebaseUser.email : 'Sign In / Guest Mode'}
+              {firebaseUser ? userProfile?.displayName || firebaseUser.email : 'Sign In / Account'}
             </span>
           </button>
         </div>
       </aside>
 
-      {/* Mobile Header + Slide Drawer */}
-      <header className="lg:hidden sticky top-0 z-30 bg-[#0d0817]/95 backdrop-blur border-b border-violet-300/12 px-3.5 py-2.5 flex items-center justify-between gap-2">
+      {/* Mobile Compact Header */}
+      <header className="lg:hidden sticky top-0 z-30 h-13 bg-[#111115]/95 backdrop-blur border-b border-white/10 px-3.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Toggle navigation menu"
-            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-violet-300/20 text-zinc-200"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-zinc-200"
           >
-            {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
           <div className="min-w-0">
-            <div className="text-sm font-bold text-white leading-tight">ReelSuno</div>
-            <div className="text-[10px] text-zinc-400 truncate">{currentNavMeta.label}</div>
+            <div className="text-sm font-bold text-white leading-tight truncate">ReelSuno</div>
+            <div className="text-[10px] text-amber-300/90 truncate">{currentNavMeta.hindi}</div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -619,35 +628,35 @@ export default function App() {
             type="button"
             onClick={handleSaveCurrentProject}
             aria-label="Save project"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-violet-300/20 text-zinc-200"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-200"
           >
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setStudioPanelMode('export')}
-            className="min-h-[36px] px-3 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 text-[11px] font-semibold text-white"
+            className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-xs font-bold text-zinc-950"
           >
-            Export
+            Download
           </button>
         </div>
       </header>
 
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-40 bg-black/70" onClick={() => setMobileMenuOpen(false)}>
+        <div className="lg:hidden fixed inset-0 z-50 bg-black/75" onClick={() => setMobileMenuOpen(false)}>
           <nav
-            className="w-72 max-w-[85vw] h-full bg-[#0d0817] border-r border-violet-300/15 p-3 space-y-1 overflow-y-auto"
+            className="w-72 max-w-[85vw] h-full bg-[#111115] border-r border-white/12 p-3 space-y-1 overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-2 pb-3 mb-2 border-b border-violet-300/10 flex items-center justify-between">
+            <div className="px-2 pb-3 mb-2 border-b border-white/10 flex items-center justify-between">
               <div>
                 <div className="text-base font-bold text-white">ReelSuno</div>
-                <div className="text-[10px] text-pink-300">Apni Shayari, Apni Awaaz, Apni Reel.</div>
+                <div className="text-[10px] text-amber-300">Apni Shayari, Apni Awaaz, Apni Reel.</div>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="p-1.5 text-zinc-400"
+                className="p-2 text-zinc-400"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -660,13 +669,13 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNavigate(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left ${
+                  className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl text-left ${
                     active
-                      ? 'bg-violet-600/25 border border-pink-400/35 text-white'
-                      : 'text-zinc-300 hover:bg-violet-500/10 border border-transparent'
+                      ? 'bg-amber-500/18 border border-amber-400/40 text-white'
+                      : 'text-zinc-300 hover:bg-white/[0.04] border border-transparent'
                   }`}
                 >
-                  <Icon className="w-4 h-4 text-pink-300 shrink-0" />
+                  <Icon className="w-4 h-4 text-amber-400 shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate">{item.label}</div>
                     <div className="text-[10px] text-zinc-500">{item.hindi}</div>
@@ -681,7 +690,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Desktop Top Action Bar */}
-        <div className="hidden lg:flex items-center justify-between gap-3 px-6 py-3 border-b border-violet-300/10 bg-[#0b0714]/80 sticky top-0 z-20 backdrop-blur">
+        <div className="hidden lg:flex items-center justify-between gap-3 px-6 py-3 border-b border-white/10 bg-[#0e0e12]/90 sticky top-0 z-20 backdrop-blur">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs text-zinc-500">Active Reel:</span>
             <input
@@ -689,7 +698,7 @@ export default function App() {
               value={project.title}
               onChange={(e) => updateProject((prev) => ({ ...prev, title: e.target.value }))}
               aria-label="Project title"
-              className="bg-transparent border-b border-transparent hover:border-violet-300/25 focus:border-pink-400 focus:outline-none text-sm font-semibold text-white min-w-[180px] max-w-[320px] truncate"
+              className="bg-transparent border-b border-transparent hover:border-white/20 focus:border-amber-400 focus:outline-none text-sm font-semibold text-white min-w-[180px] max-w-[320px] truncate"
             />
           </div>
 
@@ -699,10 +708,10 @@ export default function App() {
               onClick={() =>
                 setStudioPanelMode((m) => (m === 'timeline' ? 'default' : 'timeline'))
               }
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border text-xs font-medium cursor-pointer ${
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium cursor-pointer ${
                 studioPanelMode === 'timeline'
-                  ? 'bg-violet-600/25 border-pink-400 text-white'
-                  : 'border-violet-300/20 bg-[#140e22] text-zinc-200 hover:bg-violet-500/15'
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                  : 'border-white/12 bg-[#16161b] text-zinc-200 hover:border-amber-400/40'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -711,7 +720,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleSaveCurrentProject}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-violet-300/20 bg-[#140e22] hover:bg-violet-500/15 text-xs font-medium text-zinc-200 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-xs font-medium text-zinc-200 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               <span>Save</span>
@@ -719,15 +728,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => setStudioPanelMode('export')}
-              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-xs font-semibold text-white cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-xs font-bold text-zinc-950 cursor-pointer"
             >
               <Film className="w-3.5 h-3.5" />
-              <span>Export</span>
+              <span>Download</span>
             </button>
           </div>
         </div>
 
-        <main className="flex-1 p-4 sm:p-5 lg:p-6 min-w-0">
+        <main className="flex-1 p-4 pb-24 sm:p-5 sm:pb-24 lg:p-6 lg:pb-8 min-w-0">
           <div
             className={`grid gap-6 min-w-0 ${
               showPreview
@@ -766,7 +775,9 @@ export default function App() {
                   onJumpToExport={() => setStudioPanelMode('export')}
                   onOpenMusic={() => handleNavigate('music')}
                   onOpenVoice={() => handleNavigate('voice')}
-                  onOpenAssistant={() => handleNavigate('assistant')}
+                  onOpenKinetic={() => handleNavigate('kinetic')}
+                  onOpenLibrary={() => handleNavigate('library')}
+                  onStartPreview={handleStartPreview}
                 />
               ) : activeSection === 'assistant' ? (
                 <CreativeAssistantSection
@@ -992,7 +1003,7 @@ export default function App() {
 
             {/* Live Vertical 9:16 Preview Column */}
             {showPreview && (
-              <div className="xl:sticky xl:top-20 xl:self-start">
+              <div id="live-reel-preview" className="xl:sticky xl:top-20 xl:self-start">
                 <VerticalReelPreview
                   project={project}
                   currentTime={currentTime}
@@ -1005,13 +1016,44 @@ export default function App() {
             )}
           </div>
         </main>
+
+        {/* Mobile Bottom Thumb-Zone Navigation Bar (<= 15% viewport height) */}
+        <nav
+          aria-label="Quick navigation"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-[#111115]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center px-1"
+        >
+          {(
+            [
+              { id: 'maker', label: 'Create', icon: Film },
+              { id: 'kinetic', label: 'Animate', icon: Wand2 },
+              { id: 'music', label: 'Music', icon: Music },
+              { id: 'projects', label: 'Saved', icon: FolderOpen },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSection === tab.id && studioPanelMode === 'default';
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleNavigate(tab.id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg ${
+                  active ? 'text-amber-400' : 'text-zinc-400'
+                }`}
+              >
+                <Icon className="w-4.5 h-4.5" />
+                <span className="text-[10px] font-medium">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {/* Transient Toast */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-violet-950/95 border border-pink-400/40 text-xs font-medium text-white shadow-xl"
+          className="fixed bottom-20 lg:bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-[#18181f] border border-amber-400/40 text-xs font-medium text-amber-100 shadow-xl"
         >
           {toast}
         </div>

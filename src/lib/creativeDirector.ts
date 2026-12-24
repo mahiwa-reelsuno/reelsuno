@@ -445,6 +445,245 @@ export const HINDI_FONT_OPTIONS: Array<{
   { id: 'Rozha One', label: 'Rozha One (Display)', sample: 'खामोश लम्हे' },
 ];
 
+export interface BuiltInTemplateDefinition {
+  id: import('../types/reel').BuiltInTemplateId;
+  name: string;
+  nameHindi: string;
+  tagline: string;
+  emotion: ReelEmotion;
+  gradientColors: [string, string, string];
+  backdropUrl?: string;
+  fontFamily: HindiSubtitleFont;
+  textColor: string;
+  highlightColor: string;
+  glowColor: string;
+  particleType: ParticleKind;
+  transition: SlideTransition;
+  effectIntensity: number;
+  previewSample: string;
+}
+
+export const REEL_TEMPLATES: BuiltInTemplateDefinition[] = [
+  {
+    id: 'romantic-rose-garden',
+    name: 'Romantic Rose Garden',
+    nameHindi: 'रोमांटिक रोज़ गार्डन',
+    tagline: 'Soft rose petals & warm twilight',
+    emotion: 'romantic',
+    gradientColors: ['#340c25', '#741b47', '#170713'],
+    fontFamily: 'Tiro Devanagari Hindi',
+    textColor: '#FFF7F2',
+    highlightColor: '#FDE68A',
+    glowColor: '#FB7185',
+    particleType: 'rose-petals',
+    transition: 'crossfade',
+    effectIntensity: 80,
+    previewSample: 'चाँदनी और तुम',
+  },
+  {
+    id: 'rainy-memories',
+    name: 'Rainy Memories',
+    nameHindi: 'बारिश और यादें',
+    tagline: 'Raindrops, window mist & nostalgia',
+    emotion: 'sad',
+    gradientColors: ['#0b1628', '#1b3556', '#070c16'],
+    backdropUrl: '/src/assets/images/shayari_monsoon_window_1798011268609.jpg',
+    fontFamily: 'Noto Sans Devanagari',
+    textColor: '#E2E8F0',
+    highlightColor: '#93C5FD',
+    glowColor: '#60A5FA',
+    particleType: 'rain',
+    transition: 'crossfade',
+    effectIntensity: 78,
+    previewSample: 'बारिश की बूँदें',
+  },
+  {
+    id: 'broken-heart',
+    name: 'Broken Heart',
+    nameHindi: 'टूटा दिल',
+    tagline: 'Crimson shadows & shattered glass',
+    emotion: 'heartbreak',
+    gradientColors: ['#1b0509', '#520c1a', '#090305'],
+    fontFamily: 'Rozha One',
+    textColor: '#FEE2E2',
+    highlightColor: '#FB7185',
+    glowColor: '#EF4444',
+    particleType: 'broken-glass',
+    transition: 'zoom-dissolve',
+    effectIntensity: 85,
+    previewSample: 'अधूरे ख़्वाब',
+  },
+  {
+    id: 'golden-royal',
+    name: 'Golden Royal',
+    nameHindi: 'सुनहरा शाही',
+    tagline: 'Charcoal velvet & diya gold aura',
+    emotion: 'devotional',
+    gradientColors: ['#191208', '#4d3310', '#0c0904'],
+    backdropUrl: '/src/assets/images/shayari_golden_ghat_1798011267384.jpg',
+    fontFamily: 'Tiro Devanagari Hindi',
+    textColor: '#FEF9C3',
+    highlightColor: '#FACC15',
+    glowColor: '#F59E0B',
+    particleType: 'diya-gold',
+    transition: 'crossfade',
+    effectIntensity: 76,
+    previewSample: 'सुनहरी शाम',
+  },
+  {
+    id: 'dark-attitude',
+    name: 'Dark Attitude',
+    nameHindi: 'डार्क एटीट्यूड',
+    tagline: 'Obsidian smoke & bold saffron spark',
+    emotion: 'attitude',
+    gradientColors: ['#0a0a0d', '#330b12', '#060608'],
+    fontFamily: 'Hind',
+    textColor: '#FFFFFF',
+    highlightColor: '#F97316',
+    glowColor: '#EF4444',
+    particleType: 'smoke',
+    transition: 'soft-flash',
+    effectIntensity: 88,
+    previewSample: 'अपनी पहचान',
+  },
+  {
+    id: 'cinematic-motivation',
+    name: 'Cinematic Motivation',
+    nameHindi: 'सिनेमैटिक मोटिवेशन',
+    tagline: 'Sunrise rays & golden energy sparks',
+    emotion: 'motivational',
+    gradientColors: ['#1e1106', '#6b360e', '#100904'],
+    fontFamily: 'Mukta',
+    textColor: '#FFFBEB',
+    highlightColor: '#FBBF24',
+    glowColor: '#F97316',
+    particleType: 'rays',
+    transition: 'zoom-dissolve',
+    effectIntensity: 82,
+    previewSample: 'नई उड़ान',
+  },
+  {
+    id: 'dreamy-night',
+    name: 'Dreamy Night',
+    nameHindi: 'सपनों भरी रात',
+    tagline: 'Starlit sky & gentle bokeh dreams',
+    emotion: 'memories',
+    gradientColors: ['#0d1022', '#26244b', '#070812'],
+    backdropUrl: '/src/assets/images/shayari_starry_desert_1798011266949.jpg',
+    fontFamily: 'Tiro Devanagari Hindi',
+    textColor: '#FEF3C7',
+    highlightColor: '#FDE68A',
+    glowColor: '#F59E0B',
+    particleType: 'bokeh',
+    transition: 'crossfade',
+    effectIntensity: 72,
+    previewSample: 'तारों की रात',
+  },
+  {
+    id: 'nature-mountains',
+    name: 'Nature & Mountains',
+    nameHindi: 'प्रकृति और पहाड़',
+    tagline: 'Misty peaks & drifting fireflies',
+    emotion: 'nature',
+    gradientColors: ['#071e19', '#12463d', '#04100d'],
+    fontFamily: 'Kalam',
+    textColor: '#ECFDF5',
+    highlightColor: '#6EE7B7',
+    glowColor: '#10B981',
+    particleType: 'fireflies',
+    transition: 'crossfade',
+    effectIntensity: 74,
+    previewSample: 'सुकून की हवा',
+  },
+  {
+    id: 'neon-city',
+    name: 'Neon City',
+    nameHindi: 'निऑन सिटी',
+    tagline: 'Midnight skyline & warm amber glow',
+    emotion: 'suspense',
+    gradientColors: ['#0b0e18', '#1f1938', '#07080d'],
+    fontFamily: 'Hind',
+    textColor: '#F8FAFC',
+    highlightColor: '#38BDF8',
+    glowColor: '#F97316',
+    particleType: 'bokeh',
+    transition: 'slide-up',
+    effectIntensity: 80,
+    previewSample: 'शहर की रात',
+  },
+  {
+    id: 'minimal-poetry',
+    name: 'Minimal Poetry',
+    nameHindi: 'मिनिमल पोएट्री',
+    tagline: 'Clean charcoal paper & gold ink',
+    emotion: 'friendship',
+    gradientColors: ['#141418', '#222128', '#0b0b0e'],
+    backdropUrl: '/src/assets/images/shayari_vintage_diary_1798011267731.jpg',
+    fontFamily: 'Tiro Devanagari Hindi',
+    textColor: '#F5F0E6',
+    highlightColor: '#FBBF24',
+    glowColor: '#D97706',
+    particleType: 'mist',
+    transition: 'crossfade',
+    effectIntensity: 55,
+    previewSample: 'खामोश लफ़्ज़',
+  },
+  {
+    id: 'trending-lyrics',
+    name: 'Trending Lyrics',
+    nameHindi: 'ट्रेंडिंग लिरिक्स',
+    tagline: 'Beat-ready gold pulse & crisp kinetic',
+    emotion: 'custom',
+    gradientColors: ['#161210', '#3d2512', '#0b0a09'],
+    fontFamily: 'Mukta',
+    textColor: '#FFFFFF',
+    highlightColor: '#FBBF24',
+    glowColor: '#F97316',
+    particleType: 'sparks',
+    transition: 'slide-up',
+    effectIntensity: 78,
+    previewSample: 'दिल की धुन',
+  },
+];
+
+const LEGACY_TEMPLATE_MAP: Record<string, import('../types/reel').BuiltInTemplateId> = {
+  Romantic: 'romantic-rose-garden',
+  Sad: 'rainy-memories',
+  Royal: 'golden-royal',
+  Cinematic: 'cinematic-motivation',
+};
+
+export function resolveTemplateForEmotion(emotion: ReelEmotion): BuiltInTemplateDefinition {
+  const map: Record<ReelEmotion, import('../types/reel').BuiltInTemplateId> = {
+    romantic: 'romantic-rose-garden',
+    sad: 'rainy-memories',
+    heartbreak: 'broken-heart',
+    memories: 'dreamy-night',
+    motivational: 'cinematic-motivation',
+    attitude: 'dark-attitude',
+    friendship: 'minimal-poetry',
+    devotional: 'golden-royal',
+    funny: 'trending-lyrics',
+    patriotic: 'cinematic-motivation',
+    nature: 'nature-mountains',
+    suspense: 'neon-city',
+    custom: 'trending-lyrics',
+  };
+  const targetId = map[emotion] || 'romantic-rose-garden';
+  return REEL_TEMPLATES.find((t) => t.id === targetId) || REEL_TEMPLATES[0];
+}
+
+export function getBuiltInTemplateById(
+  id: import('../types/reel').ReelTemplateId | undefined,
+  fallbackEmotion: ReelEmotion = 'romantic'
+): BuiltInTemplateDefinition {
+  if (!id || id === 'ai-auto') {
+    return resolveTemplateForEmotion(fallbackEmotion);
+  }
+  const normalized = LEGACY_TEMPLATE_MAP[id] || id;
+  return REEL_TEMPLATES.find((t) => t.id === normalized) || resolveTemplateForEmotion(fallbackEmotion);
+}
+
 export function detectEmotionFromText(
   text: string,
   fallbackEmotion: ReelEmotion = 'romantic'

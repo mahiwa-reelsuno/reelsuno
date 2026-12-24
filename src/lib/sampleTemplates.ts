@@ -8,6 +8,8 @@ import type {
   VideoDuration,
   VideoResolution,
 } from '../types/reel';
+import { buildRuleBasedScenePlan } from './creativeDirector';
+import { buildKineticTypographyPlan } from './kineticDirector';
 
 export const BUNDLED_AESTHETIC_BACKDROPS: Array<{
   id: string;
@@ -223,9 +225,10 @@ export function createBlankProject(
     keywords: ['hindi shayari', 'vertical reel'],
     slides: [],
     scenePlan: [],
+    kineticPlan: [],
     resolution,
     duration,
-    reelTemplate: 'Romantic',
+    reelTemplate: 'ai-auto',
     showBranding: true,
     globalEffect: 'zoom-in',
     globalTransition: 'crossfade',
@@ -256,7 +259,7 @@ export function createBlankProject(
       fontSize: 56,
       textColor: '#FFF8F1',
       highlightColor: '#FDE68A',
-      glowColor: '#F472B6',
+      glowColor: '#F59E0B',
       textAlign: 'center',
       animation: 'glow',
       animationSpeed: 1.0,
@@ -292,9 +295,22 @@ export function createLabelledDemoProject(): ReelProject {
     attribution: 'ReelSuno Studio Original Asset',
   }));
 
+  const scenePlan = buildRuleBasedScenePlan({
+    shayariText: starter.shayariText,
+    durationSec: duration,
+    overrideEmotion: 'sad',
+    useAutoPerLine: true,
+  });
+
+  const kineticPlan = buildKineticTypographyPlan({
+    shayariText: starter.shayariText,
+    durationSec: duration,
+    overrideEmotion: 'sad',
+  });
+
   return {
-    id: `demo-${crypto.randomUUID().slice(0, 8)}`,
-    isDemo: true,
+    id: `starter-${crypto.randomUUID().slice(0, 8)}`,
+    isDemo: false,
     createdAt: now,
     updatedAt: now,
     theme: 'Sad',
@@ -302,22 +318,23 @@ export function createLabelledDemoProject(): ReelProject {
     effectIntensity: 75,
     particleType: 'rain',
     editMode: 'auto',
-    title: `[DEMO] ${starter.title}`,
+    title: starter.title,
     shayariText: starter.shayariText,
     caption: starter.caption,
     hashtags: starter.hashtags,
     keywords: starter.keywords,
     slides: distributeSlidesAcrossDuration(rawSlides, duration),
-    scenePlan: [],
+    scenePlan,
+    kineticPlan,
     resolution: '1080p',
     duration,
-    reelTemplate: 'Sad',
+    reelTemplate: 'rainy-memories',
     showBranding: true,
     globalEffect: 'zoom-in',
     globalTransition: 'crossfade',
     voiceover: {
       source: 'none',
-      label: 'No voice uploaded yet (add yours in Voice Upload Studio)',
+      label: 'No voice uploaded yet',
       audioDataUrl: '',
       durationSec: 0,
       startOffsetSec: 0.35,
@@ -341,8 +358,8 @@ export function createLabelledDemoProject(): ReelProject {
       fontFamily: 'Tiro Devanagari Hindi',
       fontSize: 56,
       textColor: '#E2E8F0',
-      highlightColor: '#93C5FD',
-      glowColor: '#60A5FA',
+      highlightColor: '#FDE68A',
+      glowColor: '#F59E0B',
       textAlign: 'center',
       animation: 'fade',
       animationSpeed: 1.0,
