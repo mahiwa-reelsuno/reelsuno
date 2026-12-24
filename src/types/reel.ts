@@ -1,6 +1,7 @@
 export type DashboardSection =
   | 'assistant'
   | 'maker'
+  | 'kinetic'
   | 'music'
   | 'voice'
   | 'projects'
@@ -28,6 +29,7 @@ export type ReelEmotion =
   | 'romantic'
   | 'sad'
   | 'heartbreak'
+  | 'memories'
   | 'motivational'
   | 'attitude'
   | 'friendship'
@@ -37,6 +39,95 @@ export type ReelEmotion =
   | 'nature'
   | 'suspense'
   | 'custom';
+
+export type KineticMotionType =
+  | 'still'
+  | 'soft-reveal'
+  | 'flowing-drift'
+  | 'float'
+  | 'fall'
+  | 'break'
+  | 'fade'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'slide-up'
+  | 'slide-left'
+  | 'slide-right'
+  | 'sway'
+  | 'type-reveal'
+  | 'blur-focus'
+  | 'vanish'
+  | 'beat-pulse';
+
+export type KineticExitType =
+  | 'fade'
+  | 'float-up'
+  | 'sink'
+  | 'drift-out'
+  | 'blur-out'
+  | 'shatter'
+  | 'shrink'
+  | 'hold';
+
+export type KineticMotionPath =
+  | 'linear'
+  | 'arc-up'
+  | 'arc-down'
+  | 'wave'
+  | 'spiral-soft';
+
+export type KineticWordImportance = 'anchor' | 'lead' | 'support' | 'whisper';
+
+export interface WordKineticPlan {
+  id: string;
+  word: string;
+  wordIndex: number;
+  emotion: ReelEmotion;
+  importance: KineticWordImportance;
+  roleReason: string;
+  motionType: KineticMotionType;
+  exitType: KineticExitType;
+  motionPath: KineticMotionPath;
+  startTime: number;
+  endTime: number;
+  animDuration: number;
+  delay: number;
+  pauseAfter: number;
+  offsetX: number; // -120 to +120 px at 1080p scale
+  offsetY: number; // -120 to +120 px at 1080p scale
+  rotationDeg: number; // -25 to +25
+  scaleFrom: number; // 0.4 to 1.8
+  scaleTo: number; // 0.8 to 1.6
+  blurFromPx: number; // 0 to 16
+  depthZ: number; // -1 to +1 parallax depth
+  opacityPeak: number; // 0.3 to 1
+  stillHold: boolean;
+  colorOverride?: string;
+  fontScale?: number; // 0.8 to 1.35
+  beatSynced?: boolean;
+}
+
+export interface LineKineticPlan {
+  id: string;
+  lineIndex: number;
+  text: string;
+  emotion: ReelEmotion;
+  visualSilenceBefore: number;
+  visualSilenceAfter: number;
+  cameraZoomFrom: number;
+  cameraZoomTo: number;
+  cameraPanX: number; // -60 to +60 px
+  cameraPanY: number; // -60 to +60 px
+  sceneTransition: SlideTransition;
+  lightingColor: string;
+  particleType: ParticleKind;
+  effectIntensity: number;
+  musicMoodHint: string;
+  reason: string;
+  startTime: number;
+  endTime: number;
+  words: WordKineticPlan[];
+}
 
 export type TextAnimationStyle =
   | 'word-by-word'
@@ -215,6 +306,8 @@ export interface ReelProject {
   keywords: string[];
   slides: ReelSlide[];
   scenePlan?: ScenePlanItem[];
+  kineticPlan?: LineKineticPlan[];
+  audioAnalysis?: AudioAnalysisResult;
   resolution: VideoResolution;
   duration: VideoDuration;
   reelTemplate?: ReelTemplateId;

@@ -1,4 +1,12 @@
-import type { ReelEmotion, ReelProject, ReelSlide, SubtitleCue, TextAnimationStyle } from '../types/reel';
+import type {
+  LineKineticPlan,
+  ReelEmotion,
+  ReelProject,
+  ReelSlide,
+  SubtitleCue,
+  TextAnimationStyle,
+  WordKineticPlan,
+} from '../types/reel';
 import { EMOTION_PRESETS } from './creativeDirector';
 import { renderEmotionLightingOverlay, renderParticleEffects } from './effectsRenderer';
 
@@ -515,6 +523,286 @@ function renderSubtitleCue(
   ctx.restore();
 }
 
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
+}
+
+function easeInOutQuad(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
+}
+
+function renderKineticLinePerformance(
+  ctx: CanvasRenderingContext2D,
+  line: LineKineticPlan,
+  timeSec: number,
+  project: ReelProject,
+  canvasW: number,
+  canvasH: number,
+  beatStrength: number
+): void {
+  const style = project.subtitleStyle;
+  const sf = canvasW / 1080;
+  const baseFontSize = Math.round(Math.max(30, style.fontSize) * sf);
+  const lineHeight = Math.round(baseFontSize * 1.62);
+  const chosenFont = style.fontFamily || 'Tiro Devanagari Hindi';
+  const preset = EMOTION_PRESETS[line.emotion] || EMOTION_PRESETS.romantic;
+
+  // Respect emotional visual silence before/after the line
+  const activeStart = line.startTime + line.visualSilenceBefore;
+  const activeEnd = line.endTime - line.visualSilenceAfter;
+  if (timeSec < activeStart - 0.05 || timeSec > line.endTime) return;
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.font = `600 ${baseFontSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
+
+  const maxLineWidth = canvasW * 0.8;
+  const spaceW = ctx.measureText(' ').width * 1.15;
+
+  // Wrap WordKineticPlan[] onto lines preserving exact Devanagari word units
+  const rows: WordKineticPlan[][] = [];
+  let currentRow: WordKineticPlan[] = [];
+  let currentRowW = 0;
+
+  for (const wPlan of line.words) {
+    const fSize = Math.round(baseFontSize * (wPlan.fontScale || 1));
+    ctx.font = `${wPlan.importance === 'anchor' ? 700 : 600} ${fSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
+    const wWidth = ctx.measureText(wPlan.word).width;
+    const needed = currentRow.length > 0 ? spaceW + wWidth : wWidth;
+    if (currentRow.length > 0 && currentRowW + needed > maxLineWidth) {
+      rows.push(currentRow);
+      currentRow = [wPlan];
+      currentRowW = wWidth;
+    } else {
+      currentRow.push(wPlan);
+      currentRowW += needed;
+    }
+  }
+  if (currentRow.length > 0) rows.push(currentRow);
+
+  const clampedVertPct = Math.max(22, Math.min(75, style.verticalPosition));
+  const blockH = rows.length * lineHeight;
+  const blockCenterY = (clampedVertPct / 100) * canvasH;
+  const firstRowY = blockCenterY - blockH / 2 + lineHeight / 2;
+
+  // Soft translucent backdrop behind kinetic block if enabled
+  if (style.backdropOpacity > 0) {
+    const alphaIn = easeOutCubic((timeSec - activeStart) / 0.35);
+    const alphaOut =
+      timeSec > activeEnd
+        ? Math.max(0, 1 - (timeSec - activeEnd) / Math.max(0.18, line.visualSilenceAfter))
+        : 1;
+    const padY = 30 * sf;
+    const boxW = canvasW * 0.88;
+    const boxH = blockH + padY * 1.4;
+    ctx.save();
+    ctx.globalAlpha = alphaIn * alphaOut;
+    ctx.fillStyle = `rgba(8, 5, 16, ${(style.backdropOpacity / 100) * 0.58})`;
+    ctx.beginPath();
+    ctx.roundRect((canvasW - boxW) / 2, blockCenterY - boxH / 2, boxW, boxH, 24 * sf);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Render every single word with its own acting trajectory & physics
+  rows.forEach((rowWords, rIdx) => {
+    const widths = rowWords.map((wp) => {
+      const fSize = Math.round(baseFontSize * (wp.fontScale || 1));
+      ctx.font = `${wp.importance === 'anchor' ? 700 : 600} ${fSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
+      return ctx.measureText(wp.word).width;
+    });
+    const totalRowW =
+      widths.reduce((acc, v) => acc + v, 0) + Math.max(0, rowWords.length - 1) * spaceW;
+    const align = style.textAlign || 'center';
+    let cursorX =
+      align === 'left'
+        ? canvasW * 0.1
+        : align === 'right'
+          ? canvasW * 0.9 - totalRowW
+          : (canvasW - totalRowW) / 2;
+    const rowY = firstRowY + rIdx * lineHeight;
+
+    rowWords.forEach((wp, idx) => {
+      const wWidth = widths[idx];
+      const baseWordX = cursorX + wWidth / 2;
+      const baseWordY = rowY;
+      cursorX += wWidth + (idx < rowWords.length - 1 ? spaceW : 0);
+
+      const enterStart = wp.startTime + (wp.delay || 0);
+      if (timeSec < enterStart) return;
+
+      const animDur = Math.max(0.18, wp.animDuration || 0.55);
+      const rawEnterT = (timeSec - enterStart) / animDur;
+      const enterT = easeOutCubic(rawEnterT);
+      const inv = 1 - enterT;
+
+      // Exit window
+      const exitDur = Math.min(0.5, Math.max(0.2, line.visualSilenceAfter + 0.18));
+      const exitStart = Math.max(enterStart + 0.25, wp.endTime - exitDur * 0.5);
+      const exitT =
+        wp.exitType === 'hold' || timeSec < exitStart
+          ? 0
+          : easeInOutQuad((timeSec - exitStart) / exitDur);
+
+      let dx = (wp.offsetX || 0) * sf * inv;
+      let dy = (wp.offsetY || 0) * sf * inv;
+      let rotDeg = (wp.rotationDeg || 0) * inv;
+      let scale =
+        wp.stillHold || wp.motionType === 'still'
+          ? wp.scaleTo || 1
+          : (wp.scaleFrom ?? 1) + ((wp.scaleTo ?? 1) - (wp.scaleFrom ?? 1)) * enterT;
+      let alpha = (wp.opacityPeak ?? 1) * (wp.stillHold ? Math.min(1, rawEnterT * 2.5) : enterT);
+      let blurPx = (wp.blurFromPx || 0) * sf * inv;
+
+      // Entry motion choreography
+      switch (wp.motionType) {
+        case 'soft-reveal':
+          dy += 18 * sf * inv;
+          break;
+        case 'flowing-drift':
+          dx += -34 * sf * inv;
+          dy += Math.sin(timeSec * 1.6 + wp.wordIndex) * 5 * sf;
+          rotDeg += -2.5 * inv;
+          break;
+        case 'float':
+          dy += 14 * sf * inv + Math.sin(timeSec * 1.7 + wp.wordIndex * 0.9) * 8 * sf;
+          break;
+        case 'fall':
+          dy += -46 * sf * inv;
+          break;
+        case 'break':
+          dx += (wp.wordIndex % 2 === 0 ? -18 : 18) * sf * inv;
+          rotDeg += (wp.wordIndex % 2 === 0 ? -6 : 6) * inv;
+          scale += 0.18 * inv;
+          break;
+        case 'zoom-in':
+          scale *= 0.72 + 0.28 * enterT;
+          break;
+        case 'zoom-out':
+          scale *= 1.38 - 0.38 * enterT;
+          break;
+        case 'slide-up':
+          dy += 34 * sf * inv;
+          break;
+        case 'slide-left':
+          dx += 48 * sf * inv;
+          break;
+        case 'slide-right':
+          dx -= 48 * sf * inv;
+          break;
+        case 'sway':
+          dx += Math.sin(timeSec * 1.4 + wp.wordIndex * 0.7) * 9 * sf;
+          rotDeg += Math.sin(timeSec * 1.2 + wp.wordIndex * 0.7) * 2.4;
+          break;
+        case 'blur-focus':
+          blurPx = Math.max(blurPx, 11 * sf * inv);
+          break;
+        case 'vanish':
+          alpha *= Math.max(0.25, 1 - Math.max(0, timeSec - (enterStart + animDur)) * 0.4);
+          break;
+        case 'beat-pulse':
+          scale *= 1 + (wp.beatSynced ? beatStrength * 0.12 : beatStrength * 0.06);
+          break;
+        case 'still':
+        case 'fade':
+        case 'type-reveal':
+          break;
+      }
+
+      // Motion path curvature during entrance
+      if (inv > 0.001) {
+        if (wp.motionPath === 'arc-up') dy -= Math.sin(enterT * Math.PI) * 26 * sf;
+        else if (wp.motionPath === 'arc-down') dy += Math.sin(enterT * Math.PI) * 26 * sf;
+        else if (wp.motionPath === 'wave') dx += Math.sin(enterT * Math.PI * 2) * 16 * sf;
+        else if (wp.motionPath === 'spiral-soft') {
+          dx += Math.cos(enterT * Math.PI * 2) * 20 * sf * inv;
+          dy += Math.sin(enterT * Math.PI * 2) * 14 * sf * inv;
+        }
+      }
+
+      // Depth Z subtle parallax drift
+      if (wp.depthZ) {
+        scale *= 1 + wp.depthZ * 0.06;
+        dx += wp.depthZ * Math.sin(timeSec * 0.8) * 6 * sf;
+      }
+
+      // Exit animation
+      if (exitT > 0) {
+        alpha *= 1 - exitT;
+        if (wp.exitType === 'float-up') dy -= 32 * sf * exitT;
+        else if (wp.exitType === 'sink') dy += 36 * sf * exitT;
+        else if (wp.exitType === 'drift-out') dx += 44 * sf * exitT;
+        else if (wp.exitType === 'blur-out') blurPx += 10 * sf * exitT;
+        else if (wp.exitType === 'shatter') {
+          dx += (wp.wordIndex % 2 === 0 ? -38 : 38) * sf * exitT;
+          dy += (22 + (wp.wordIndex % 3) * 14) * sf * exitT;
+          rotDeg += (wp.wordIndex % 2 === 0 ? -12 : 12) * exitT;
+        } else if (wp.exitType === 'shrink') {
+          scale *= 1 - 0.35 * exitT;
+        }
+      }
+
+      if (alpha <= 0.01) return;
+
+      const fSize = Math.round(baseFontSize * (wp.fontScale || 1));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      ctx.font = `${wp.importance === 'anchor' ? 700 : 600} ${fSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Graceful Canvas blur filter (safe in modern browsers)
+      if (blurPx > 0.4 && 'filter' in ctx) {
+        ctx.filter = `blur(${Math.min(14, blurPx).toFixed(1)}px)`;
+      }
+
+      ctx.translate(baseWordX + dx, baseWordY + dy);
+      if (Math.abs(rotDeg) > 0.05) {
+        ctx.rotate((rotDeg * Math.PI) / 180);
+      }
+      ctx.scale(scale, scale);
+
+      // Ink-wipe mask preserves full Devanagari shaping & matras
+      if (wp.motionType === 'type-reveal' && enterT < 0.99) {
+        ctx.beginPath();
+        ctx.rect(-wWidth * 0.56, -fSize * 0.95, wWidth * 1.12 * enterT, fSize * 1.9);
+        ctx.clip();
+      }
+
+      // Shadow / emotional glow strictly reserved for anchor words
+      if (wp.importance === 'anchor') {
+        const glowCol = wp.colorOverride || style.glowColor || preset.glowColor;
+        ctx.shadowColor = glowCol;
+        ctx.shadowBlur = 22 * sf;
+        ctx.shadowOffsetY = 0;
+      } else {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 12 * sf;
+        ctx.shadowOffsetY = 3 * sf;
+      }
+
+      ctx.fillStyle = wp.colorOverride || style.textColor || preset.textColor;
+      ctx.fillText(wp.word, 0, 0);
+
+      // Subtle shard accent for 'break' words on entrance
+      if (wp.motionType === 'break' && enterT < 0.7) {
+        ctx.strokeStyle = `${wp.colorOverride || '#FB7185'}88`;
+        ctx.lineWidth = Math.max(1, 1.8 * sf);
+        ctx.beginPath();
+        ctx.moveTo(-wWidth * 0.35 * inv, -fSize * 0.45);
+        ctx.lineTo(wWidth * 0.3 * inv, fSize * 0.45);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    });
+  });
+
+  ctx.restore();
+}
+
 function drawSafeZoneGuides(ctx: CanvasRenderingContext2D, canvasW: number, canvasH: number): void {
   ctx.save();
   ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
@@ -548,15 +836,43 @@ export function renderReelFrame(
   ctx.fillStyle = '#0a0710';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
+  const activeKineticLine =
+    project.kineticPlan && project.kineticPlan.length > 0
+      ? project.kineticPlan.find((kl) => timeSec >= kl.startTime && timeSec <= kl.endTime)
+      : undefined;
   const activeCue = project.subtitles.find((c) => timeSec >= c.startTime && timeSec <= c.endTime);
-  const activeEmotion: ReelEmotion = activeCue?.emotion || project.emotion || 'romantic';
+  const activeEmotion: ReelEmotion =
+    activeKineticLine?.emotion || activeCue?.emotion || project.emotion || 'romantic';
   const preset = EMOTION_PRESETS[activeEmotion] || EMOTION_PRESETS.romantic;
   const effectIntensity01 = Math.max(
     0,
-    Math.min(1, ((activeCue?.effectIntensity ?? project.effectIntensity ?? preset.effectIntensity) / 100))
+    Math.min(
+      1,
+      (activeKineticLine?.effectIntensity ??
+        activeCue?.effectIntensity ??
+        project.effectIntensity ??
+        preset.effectIntensity) / 100
+    )
   );
-  const particleType = activeCue?.particleType || project.particleType || preset.particleType;
+  const particleType =
+    activeKineticLine?.particleType || activeCue?.particleType || project.particleType || preset.particleType;
   const beatStrength = getBeatStrength(project.music.beatTimes, timeSec);
+
+  // Per-line dynamic camera zoom & pan driven by Kinetic AI Director
+  const useCameraTransform = Boolean(activeKineticLine);
+  if (useCameraTransform && activeKineticLine) {
+    const kDur = Math.max(0.5, activeKineticLine.endTime - activeKineticLine.startTime);
+    const kProg = Math.max(0, Math.min(1, (timeSec - activeKineticLine.startTime) / kDur));
+    const camZoom =
+      activeKineticLine.cameraZoomFrom +
+      (activeKineticLine.cameraZoomTo - activeKineticLine.cameraZoomFrom) * kProg;
+    const camPanX = activeKineticLine.cameraPanX * (canvasW / 1080) * kProg;
+    const camPanY = activeKineticLine.cameraPanY * (canvasH / 1920) * kProg;
+    ctx.save();
+    ctx.translate(canvasW / 2 + camPanX, canvasH / 2 + camPanY);
+    ctx.scale(camZoom, camZoom);
+    ctx.translate(-canvasW / 2, -canvasH / 2);
+  }
 
   const active = findSlideAtTime(project.slides, timeSec);
 
@@ -568,7 +884,7 @@ export function renderReelFrame(
     if (active.prevSlide && active.transitionProgress !== null) {
       const t = active.transitionProgress;
       const prevImg = imageCache.getSync(active.prevSlide.imageUrl);
-      const trans = active.currentSlide.transition;
+      const trans = activeKineticLine?.sceneTransition || active.currentSlide.transition;
 
       if (trans === 'slide-up') {
         drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t * 0.4, -t * canvasH * 0.18, 1, timeSec, preset.gradientColors, bgVideoEl);
@@ -603,6 +919,10 @@ export function renderReelFrame(
     }
   }
 
+  if (useCameraTransform) {
+    ctx.restore();
+  }
+
   // Dynamic beat flash pulse for attitude / motivational moods
   if (beatStrength > 0.2 && (activeEmotion === 'attitude' || activeEmotion === 'motivational')) {
     ctx.fillStyle = `rgba(255, 255, 255, ${beatStrength * 0.08 * effectIntensity01})`;
@@ -617,7 +937,7 @@ export function renderReelFrame(
     activeEmotion,
     effectIntensity01,
     timeSec,
-    activeCue?.lightingColor
+    activeKineticLine?.lightingColor || activeCue?.lightingColor
   );
 
   // Contrast scrim for crisp Devanagari legibility
@@ -632,8 +952,18 @@ export function renderReelFrame(
   // Emotion Particles Engine
   renderParticleEffects(ctx, canvasW, canvasH, particleType, effectIntensity01, timeSec, beatStrength);
 
-  // Animated Hindi / Hinglish Shayari Text
-  if (activeCue) {
+  // Animated Hindi / Hinglish Shayari Text (Word-level Kinetic Director takes priority when generated)
+  if (activeKineticLine) {
+    renderKineticLinePerformance(
+      ctx,
+      activeKineticLine,
+      timeSec,
+      project,
+      canvasW,
+      canvasH,
+      beatStrength
+    );
+  } else if (activeCue) {
     renderSubtitleCue(ctx, activeCue, timeSec, project, canvasW, canvasH, beatStrength);
   }
 

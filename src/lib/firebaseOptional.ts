@@ -252,40 +252,98 @@ export async function deleteProjectFromCloudFirestore(projectId: string): Promis
 }
 
 // ── Creative Preferences & Learning Memory (UID-isolated) ──
+function formatFirestorePermissionError(err: unknown, path: string, operation: string): Error {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Firestore request failed.');
+  if (/permission[-_ ]denied|missing or insufficient permissions/i.test(rawMsg)) {
+    return new Error(
+      `Missing or insufficient permissions for ${operation} on "${path}". Deploy the updated rules to reelsuno-e37d8: firebase deploy --only firestore:rules --project reelsuno-e37d8`
+    );
+  }
+  return new Error(`Firestore ${operation} failed on "${path}": ${rawMsg}`);
+}
+
 export async function syncCreativePreferencesToCloud(
   uid: string,
   prefs: CreativePreferencesState
-): Promise<void> {
+): Promise<{ syncedAt: string }> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
-  const now = new Date().toISOString();
-  await setDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default'), {
-    ownerId: uid,
-    learningEnabled: prefs.learningEnabled,
-    preferredFont: prefs.preferredFont,
-    preferredFontSize: prefs.preferredFontSize,
-    preferredTextAlign: prefs.preferredTextAlign,
-    preferredTextColor: prefs.preferredTextColor,
-    preferredHighlightColor: prefs.preferredHighlightColor,
-    preferredGlowColor: prefs.preferredGlowColor,
-    preferredAnimation: prefs.preferredAnimation,
-    preferredAnimationSpeed: prefs.preferredAnimationSpeed,
-    preferredTransition: prefs.preferredTransition,
-    preferredMusicVolume: prefs.preferredMusicVolume,
-    preferredVoiceVolume: prefs.preferredVoiceVolume,
-    preferredDuration: prefs.preferredDuration,
-    preferredUseEmojis: prefs.preferredUseEmojis,
-    preferredEffectIntensity: prefs.preferredEffectIntensity,
-    emotionEffects: prefs.emotionEffects || {},
-    updatedAt: now,
-  });
+  if (!services || !services.auth.currentUser) {
+    throw new Error('Sign in with your reelsuno-e37d8 account before syncing preferences.');
+  }
+  if (services.auth.currentUser.uid !== uid) {
+    throw new Error('Account mismatch detected. Sign in again before syncing.');
+  }
 
-  await setDoc(doc(services.db, 'users', uid, 'learningMemory', 'default'), {
-    ownerId: uid,
-    learningEnabled: prefs.learningEnabled,
-    savedEntries: (prefs.savedEntries || []).slice(0, 80),
-    updatedAt: now,
-  });
+  const now = new Date().toISOString();
+  const safeDuration =
+    prefs.preferredDuration === 15 ||
+    prefs.preferredDuration === 30 ||
+    prefs.preferredDuration === 45 ||
+    prefs.preferredDuration === 60
+      ? prefs.preferredDuration
+      : 30;
+  const safeAlign =
+    prefs.preferredTextAlign === 'left' || prefs.preferredTextAlign === 'right'
+      ? prefs.preferredTextAlign
+      : 'center';
+
+  const prefsPath = `users/${uid}/creativePreferences/default`;
+  try {
+    await setDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default'), {
+      ownerId: uid,
+      learningEnabled: Boolean(prefs.learningEnabled),
+      preferredFont: String(prefs.preferredFont || 'Tiro Devanagari Hindi').slice(0, 60),
+      preferredFontSize: Math.max(24, Math.min(100, Number(prefs.preferredFontSize) || 56)),
+      preferredTextAlign: safeAlign,
+      preferredTextColor: String(prefs.preferredTextColor || '#FFFFFF').slice(0, 32),
+      preferredHighlightColor: String(prefs.preferredHighlightColor || '#FDE68A').slice(0, 32),
+      preferredGlowColor: String(prefs.preferredGlowColor || '#F472B6').slice(0, 32),
+      preferredAnimation: String(prefs.preferredAnimation || 'glow').slice(0, 40),
+      preferredAnimationSpeed: Math.max(0.5, Math.min(2.5, Number(prefs.preferredAnimationSpeed) || 1)),
+      preferredTransition: String(prefs.preferredTransition || 'crossfade').slice(0, 40),
+      preferredMusicVolume: Math.max(0, Math.min(100, Number(prefs.preferredMusicVolume) || 0)),
+      preferredVoiceVolume: Math.max(0, Math.min(150, Number(prefs.preferredVoiceVolume) || 100)),
+      preferredDuration: safeDuration,
+      preferredUseEmojis: prefs.preferredUseEmojis !== false,
+      preferredEffectIntensity: Math.max(0, Math.min(100, Number(prefs.preferredEffectIntensity) || 0)),
+      emotionEffects:
+        prefs.emotionEffects && typeof prefs.emotionEffects === 'object' ? prefs.emotionEffects : {},
+      updatedAt: now,
+    });
+  } catch (err) {
+    throw formatFirestorePermissionError(err, prefsPath, 'write');
+  }
+
+  const memoryPath = `users/${uid}/learningMemory/default`;
+  const sanitizedEntries = (Array.isArray(prefs.savedEntries) ? prefs.savedEntries : [])
+    .slice(0, 80)
+    .map((entry) => ({
+      id: String(entry.id || '').slice(0, 80),
+      key: String(entry.key || '').slice(0, 60),
+      label: String(entry.label || '').slice(0, 140),
+      value:
+        typeof entry.value === 'string'
+          ? entry.value.slice(0, 120)
+          : typeof entry.value === 'number' || typeof entry.value === 'boolean'
+            ? entry.value
+            : String(entry.value ?? '').slice(0, 120),
+      category: String(entry.category || 'general').slice(0, 24),
+      ...(entry.sourceCommand ? { sourceCommand: String(entry.sourceCommand).slice(0, 200) } : {}),
+      approvedAt: String(entry.approvedAt || now).slice(0, 64),
+    }));
+
+  try {
+    await setDoc(doc(services.db, 'users', uid, 'learningMemory', 'default'), {
+      ownerId: uid,
+      learningEnabled: Boolean(prefs.learningEnabled),
+      savedEntries: sanitizedEntries,
+      updatedAt: now,
+    });
+  } catch (err) {
+    throw formatFirestorePermissionError(err, memoryPath, 'write');
+  }
+
+  return { syncedAt: now };
 }
 
 export async function fetchCreativePreferencesFromCloud(
@@ -293,15 +351,38 @@ export async function fetchCreativePreferencesFromCloud(
 ): Promise<Partial<CreativePreferencesState> | null> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return null;
-  const [prefSnap, memSnap] = await Promise.all([
-    getDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default')),
-    getDoc(doc(services.db, 'users', uid, 'learningMemory', 'default')),
-  ]);
-  if (!prefSnap.exists() && !memSnap.exists()) return null;
-  const prefData = prefSnap.exists() ? (prefSnap.data() as Partial<CreativePreferencesState>) : {};
-  const memData = memSnap.exists()
-    ? (memSnap.data() as { savedEntries?: CreativePreferencesState['savedEntries']; learningEnabled?: boolean })
-    : {};
+
+  let prefData: Partial<CreativePreferencesState> = {};
+  let hasPrefDoc = false;
+  try {
+    const prefSnap = await getDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default'));
+    if (prefSnap.exists()) {
+      hasPrefDoc = true;
+      prefData = prefSnap.data() as Partial<CreativePreferencesState>;
+    }
+  } catch (err) {
+    throw formatFirestorePermissionError(err, `users/${uid}/creativePreferences/default`, 'read');
+  }
+
+  let memData: {
+    savedEntries?: CreativePreferencesState['savedEntries'];
+    learningEnabled?: boolean;
+  } = {};
+  let hasMemDoc = false;
+  try {
+    const memSnap = await getDoc(doc(services.db, 'users', uid, 'learningMemory', 'default'));
+    if (memSnap.exists()) {
+      hasMemDoc = true;
+      memData = memSnap.data() as {
+        savedEntries?: CreativePreferencesState['savedEntries'];
+        learningEnabled?: boolean;
+      };
+    }
+  } catch (err) {
+    throw formatFirestorePermissionError(err, `users/${uid}/learningMemory/default`, 'read');
+  }
+
+  if (!hasPrefDoc && !hasMemDoc) return null;
   return {
     ...prefData,
     ...(Array.isArray(memData.savedEntries) ? { savedEntries: memData.savedEntries } : {}),
@@ -312,18 +393,84 @@ export async function fetchCreativePreferencesFromCloud(
 // ── User Feedback ──
 export async function syncFeedbackToCloud(uid: string, item: UserFeedbackItem): Promise<void> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
-  await setDoc(doc(services.db, 'users', uid, 'feedback', item.id), {
-    ...item,
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with your reelsuno-e37d8 account before syncing feedback.');
+  }
+  const safeId = (item.id || `fb-${Date.now()}`).slice(0, 100);
+  const path = `users/${uid}/feedback/${safeId}`;
+  const validRating: UserFeedbackItem['rating'] =
+    item.rating === 'love' || item.rating === 'good' || item.rating === 'adjust'
+      ? item.rating
+      : 'good';
+
+  const payload: Record<string, unknown> = {
+    id: safeId,
     ownerId: uid,
-    note: (item.note || '').slice(0, 600),
-  });
+    rating: validRating,
+    note: typeof item.note === 'string' ? item.note.slice(0, 600) : '',
+    tags: Array.isArray(item.tags)
+      ? item.tags.filter((t): t is string => typeof t === 'string').map((t) => t.slice(0, 40)).slice(0, 20)
+      : [],
+    createdAt: typeof item.createdAt === 'string' && item.createdAt.length > 0
+      ? item.createdAt.slice(0, 64)
+      : new Date().toISOString(),
+  };
+  if (typeof item.projectId === 'string' && item.projectId.length > 0) {
+    payload.projectId = item.projectId.slice(0, 120);
+  }
+  if (typeof item.projectTitle === 'string' && item.projectTitle.length > 0) {
+    payload.projectTitle = item.projectTitle.slice(0, 200);
+  }
+
+  try {
+    await setDoc(doc(services.db, 'users', uid, 'feedback', safeId), payload);
+  } catch (err) {
+    throw formatFirestorePermissionError(err, path, 'write');
+  }
+}
+
+export async function fetchFeedbackFromCloud(uid: string): Promise<UserFeedbackItem[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return [];
+  const path = `users/${uid}/feedback`;
+  try {
+    const q = query(
+      collection(services.db, 'users', uid, 'feedback'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const items: UserFeedbackItem[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Partial<UserFeedbackItem>;
+      if (data && (data.rating === 'love' || data.rating === 'good' || data.rating === 'adjust')) {
+        items.push({
+          id: typeof data.id === 'string' ? data.id : d.id,
+          projectId: typeof data.projectId === 'string' ? data.projectId : '',
+          projectTitle: typeof data.projectTitle === 'string' ? data.projectTitle : 'Untitled Reel',
+          rating: data.rating,
+          note: typeof data.note === 'string' ? data.note : '',
+          tags: Array.isArray(data.tags) ? data.tags.filter((t): t is string => typeof t === 'string') : [],
+          createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+        });
+      }
+    });
+    return items;
+  } catch (err) {
+    throw formatFirestorePermissionError(err, path, 'read');
+  }
 }
 
 export async function deleteFeedbackFromCloud(uid: string, feedbackId: string): Promise<void> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
-  await deleteDoc(doc(services.db, 'users', uid, 'feedback', feedbackId));
+  const safeId = feedbackId.slice(0, 100);
+  const path = `users/${uid}/feedback/${safeId}`;
+  try {
+    await deleteDoc(doc(services.db, 'users', uid, 'feedback', safeId));
+  } catch (err) {
+    throw formatFirestorePermissionError(err, path, 'delete');
+  }
 }
 
 // ── Favourite Shayari ──

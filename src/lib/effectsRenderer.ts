@@ -57,6 +57,16 @@ export function renderEmotionLightingOverlay(
     grad.addColorStop(1, `rgba(4, 2, 4, ${0.74 * intensity01})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (emotion === 'memories') {
+    const grad = ctx.createRadialGradient(
+      canvasW * 0.5, canvasH * 0.38, canvasW * 0.08,
+      canvasW * 0.5, canvasH * 0.48, canvasH * 0.8
+    );
+    grad.addColorStop(0, `rgba(217, 119, 6, ${0.26 * alphaScale})`);
+    grad.addColorStop(0.55, `rgba(120, 53, 15, ${0.22 * intensity01})`);
+    grad.addColorStop(1, `rgba(16, 10, 18, ${0.62 * intensity01})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
   } else if (emotion === 'motivational') {
     const grad = ctx.createRadialGradient(
       canvasW * 0.5, canvasH * 0.18, canvasW * 0.05,

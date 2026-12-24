@@ -329,6 +329,27 @@ service cloud.firestore {
 
       allow create, update: if isOwner(userId)
         && hasNoSecretFields()
+        && prefId.size() > 0 && prefId.size() <= 40
+        && request.resource.data.keys().hasOnly([
+          'ownerId',
+          'learningEnabled',
+          'preferredFont',
+          'preferredFontSize',
+          'preferredTextAlign',
+          'preferredTextColor',
+          'preferredHighlightColor',
+          'preferredGlowColor',
+          'preferredAnimation',
+          'preferredAnimationSpeed',
+          'preferredTransition',
+          'preferredMusicVolume',
+          'preferredVoiceVolume',
+          'preferredDuration',
+          'preferredUseEmojis',
+          'preferredEffectIntensity',
+          'emotionEffects',
+          'updatedAt'
+        ])
         && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
         && ownerIdUnchanged(userId)
         && optionalUidUnchanged(userId)
@@ -336,6 +357,46 @@ service cloud.firestore {
         && (
           !('learningEnabled' in request.resource.data)
           || request.resource.data.learningEnabled is bool
+        )
+        && (
+          !('preferredFont' in request.resource.data)
+          || (request.resource.data.preferredFont is string && request.resource.data.preferredFont.size() <= 60)
+        )
+        && (
+          !('preferredFontSize' in request.resource.data)
+          || (request.resource.data.preferredFontSize is number
+              && request.resource.data.preferredFontSize >= 24
+              && request.resource.data.preferredFontSize <= 100)
+        )
+        && (
+          !('preferredTextAlign' in request.resource.data)
+          || request.resource.data.preferredTextAlign in ['center', 'left', 'right']
+        )
+        && (
+          !('preferredTextColor' in request.resource.data)
+          || (request.resource.data.preferredTextColor is string && request.resource.data.preferredTextColor.size() <= 32)
+        )
+        && (
+          !('preferredHighlightColor' in request.resource.data)
+          || (request.resource.data.preferredHighlightColor is string && request.resource.data.preferredHighlightColor.size() <= 32)
+        )
+        && (
+          !('preferredGlowColor' in request.resource.data)
+          || (request.resource.data.preferredGlowColor is string && request.resource.data.preferredGlowColor.size() <= 32)
+        )
+        && (
+          !('preferredAnimation' in request.resource.data)
+          || (request.resource.data.preferredAnimation is string && request.resource.data.preferredAnimation.size() <= 40)
+        )
+        && (
+          !('preferredAnimationSpeed' in request.resource.data)
+          || (request.resource.data.preferredAnimationSpeed is number
+              && request.resource.data.preferredAnimationSpeed >= 0.5
+              && request.resource.data.preferredAnimationSpeed <= 2.5)
+        )
+        && (
+          !('preferredTransition' in request.resource.data)
+          || (request.resource.data.preferredTransition is string && request.resource.data.preferredTransition.size() <= 40)
         )
         && (
           !('preferredMusicVolume' in request.resource.data)
@@ -350,10 +411,22 @@ service cloud.firestore {
               && request.resource.data.preferredVoiceVolume <= 150)
         )
         && (
-          !('preferredFontSize' in request.resource.data)
-          || (request.resource.data.preferredFontSize is number
-              && request.resource.data.preferredFontSize >= 24
-              && request.resource.data.preferredFontSize <= 100)
+          !('preferredDuration' in request.resource.data)
+          || request.resource.data.preferredDuration in [15, 30, 45, 60]
+        )
+        && (
+          !('preferredUseEmojis' in request.resource.data)
+          || request.resource.data.preferredUseEmojis is bool
+        )
+        && (
+          !('preferredEffectIntensity' in request.resource.data)
+          || (request.resource.data.preferredEffectIntensity is number
+              && request.resource.data.preferredEffectIntensity >= 0
+              && request.resource.data.preferredEffectIntensity <= 100)
+        )
+        && (
+          !('emotionEffects' in request.resource.data)
+          || request.resource.data.emotionEffects is map
         );
     }
 
@@ -363,6 +436,13 @@ service cloud.firestore {
 
       allow create, update: if isOwner(userId)
         && hasNoSecretFields()
+        && memoryId.size() > 0 && memoryId.size() <= 40
+        && request.resource.data.keys().hasOnly([
+          'ownerId',
+          'learningEnabled',
+          'savedEntries',
+          'updatedAt'
+        ])
         && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
         && ownerIdUnchanged(userId)
         && optionalUidUnchanged(userId)
@@ -370,6 +450,11 @@ service cloud.firestore {
         && (
           !('learningEnabled' in request.resource.data)
           || request.resource.data.learningEnabled is bool
+        )
+        && (
+          !('savedEntries' in request.resource.data)
+          || (request.resource.data.savedEntries is list
+              && request.resource.data.savedEntries.size() <= 80)
         );
     }
 
@@ -379,14 +464,41 @@ service cloud.firestore {
 
       allow create, update: if isOwner(userId)
         && hasNoSecretFields()
+        && feedbackId.size() > 0 && feedbackId.size() <= 100
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'projectId',
+          'projectTitle',
+          'rating',
+          'note',
+          'tags',
+          'createdAt'
+        ])
         && request.resource.data.keys().hasAll(['ownerId', 'rating', 'createdAt'])
         && ownerIdUnchanged(userId)
         && optionalUidUnchanged(userId)
         && request.resource.data.rating in ['love', 'good', 'adjust']
         && isValidTimestamp(request.resource.data.createdAt)
         && (
+          !('id' in request.resource.data)
+          || (request.resource.data.id is string && request.resource.data.id.size() <= 100)
+        )
+        && (
+          !('projectId' in request.resource.data)
+          || (request.resource.data.projectId is string && request.resource.data.projectId.size() <= 120)
+        )
+        && (
+          !('projectTitle' in request.resource.data)
+          || (request.resource.data.projectTitle is string && request.resource.data.projectTitle.size() <= 200)
+        )
+        && (
           !('note' in request.resource.data)
           || (request.resource.data.note is string && request.resource.data.note.size() <= 600)
+        )
+        && (
+          !('tags' in request.resource.data)
+          || (request.resource.data.tags is list && request.resource.data.tags.size() <= 20)
         );
     }
 

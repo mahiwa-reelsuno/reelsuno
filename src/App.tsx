@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   UserCircle2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -67,6 +68,7 @@ import {
   ensureUserProfileInFirestore,
   fetchCreativePreferencesFromCloud,
   fetchFavoriteShayariFromCloud,
+  fetchFeedbackFromCloud,
   fetchProjectsFromCloudFirestore,
   isStandaloneFirebaseConfigured,
   subscribeToFirebaseAuth,
@@ -81,7 +83,11 @@ import { CreativeAssistantSection } from './components/sections/CreativeAssistan
 import { MusicAudioStudioSection } from './components/sections/MusicAudioStudioSection';
 import { VoiceUploadStudioSection } from './components/sections/VoiceUploadStudioSection';
 import { EffectsLibrarySection } from './components/sections/EffectsLibrarySection';
-import { LearningPreferencesSection } from './components/sections/LearningPreferencesSection';
+import { KineticDirectorSection } from './components/sections/KineticDirectorSection';
+import {
+  LearningPreferencesSection,
+  type SyncBadgeState,
+} from './components/sections/LearningPreferencesSection';
 import { AccountSettingsSection } from './components/sections/AccountSettingsSection';
 import { MyProjectsSection } from './components/sections/MyProjectsSection';
 import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
@@ -100,6 +106,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'assistant', label: 'My AI Creative Assistant', hindi: 'क्रिएटिव असिस्टेंट', icon: Sparkles },
   { id: 'maker', label: 'Shayari Visual Maker', hindi: 'शायरी रील मेकर', icon: Film },
+  { id: 'kinetic', label: 'Kinetic AI Director', hindi: 'काइनेटिक डायरेक्टर', icon: Wand2 },
   { id: 'music', label: 'Music & Audio Studio', hindi: 'म्यूज़िक स्टूडियो', icon: Music },
   { id: 'voice', label: 'Voice Upload Studio', hindi: 'आवाज़ स्टूडियो', icon: Mic },
   { id: 'projects', label: 'My Reel Projects', hindi: 'मेरे प्रोजेक्ट्स', icon: FolderOpen },
@@ -129,6 +136,9 @@ export default function App() {
   );
   const [assistantHistory, setAssistantHistory] = useState<AssistantChatMessage[]>([]);
   const [feedbackList, setFeedbackList] = useState<UserFeedbackItem[]>([]);
+  const [prefsSyncState, setPrefsSyncState] = useState<SyncBadgeState>('local-only');
+  const [prefsLastSyncedAt, setPrefsLastSyncedAt] = useState<string | null>(null);
+  const [prefsSyncError, setPrefsSyncError] = useState<string>('');
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
@@ -188,24 +198,60 @@ export default function App() {
     setAssistantHistory(hist);
     setFeedbackList(fb);
 
-    if (uid) {
-      try {
-        const cloudPrefs = await fetchCreativePreferencesFromCloud(uid);
-        if (cloudPrefs) {
-          const merged: CreativePreferencesState = {
-            ...prefs,
-            ...cloudPrefs,
-            id: 'default',
-            savedEntries: Array.isArray(cloudPrefs.savedEntries)
-              ? cloudPrefs.savedEntries
-              : prefs.savedEntries,
-          };
-          setCreativePrefs(merged);
-          await saveCreativePreferencesLocal(merged, uid);
-        }
-      } catch {
-        // Keep local prefs if cloud read fails (e.g. rules pending deploy)
+    if (!uid) {
+      setPrefsSyncState('local-only');
+      setPrefsLastSyncedAt(null);
+      setPrefsSyncError('');
+      return;
+    }
+
+    setPrefsSyncError('');
+    try {
+      const [cloudPrefs, cloudFeedback] = await Promise.all([
+        fetchCreativePreferencesFromCloud(uid),
+        fetchFeedbackFromCloud(uid),
+      ]);
+
+      if (cloudPrefs) {
+        const merged: CreativePreferencesState = {
+          ...prefs,
+          ...cloudPrefs,
+          id: 'default',
+          savedEntries: Array.isArray(cloudPrefs.savedEntries)
+            ? cloudPrefs.savedEntries
+            : prefs.savedEntries,
+        };
+        setCreativePrefs(merged);
+        await saveCreativePreferencesLocal(merged, uid);
       }
+
+      if (cloudFeedback.length > 0) {
+        const byId = new Map<string, UserFeedbackItem>();
+        for (const item of fb) byId.set(item.id, item);
+        for (const item of cloudFeedback) {
+          byId.set(item.id, item);
+          await saveFeedbackLocal(item, uid).catch(() => undefined);
+        }
+        const mergedFb = Array.from(byId.values()).sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt)
+        );
+        setFeedbackList(mergedFb);
+      }
+
+      if (cloudPrefs) {
+        setPrefsSyncState('synced');
+        setPrefsLastSyncedAt(cloudPrefs.updatedAt || new Date().toISOString());
+      } else {
+        setPrefsSyncState('unsynced');
+        setPrefsLastSyncedAt(null);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Missing or insufficient permissions while loading cloud preferences.';
+      setPrefsSyncState('error');
+      setPrefsSyncError(msg);
     }
   }, []);
 
@@ -301,8 +347,10 @@ export default function App() {
         saveCreativePreferencesLocal(next, firebaseUser?.uid).catch(() => undefined);
         return next;
       });
+      setPrefsSyncError('');
+      setPrefsSyncState(firebaseUser ? 'unsynced' : 'local-only');
     },
-    [firebaseUser?.uid]
+    [firebaseUser]
   );
 
   const handleApproveProposal = useCallback(
@@ -342,15 +390,72 @@ export default function App() {
   const handleResetCreativeMemory = useCallback(async () => {
     const fresh = await resetCreativePreferencesLocal(firebaseUser?.uid);
     setCreativePrefs(fresh);
-    if (firebaseUser) {
-      await syncCreativePreferencesToCloud(firebaseUser.uid, fresh).catch(() => undefined);
+    setPrefsSyncError('');
+    if (!firebaseUser) {
+      setPrefsSyncState('local-only');
+      setPrefsLastSyncedAt(null);
+      return;
+    }
+    setPrefsSyncState('syncing');
+    try {
+      const res = await syncCreativePreferencesToCloud(firebaseUser.uid, fresh);
+      setPrefsLastSyncedAt(res.syncedAt);
+      setPrefsSyncState('synced');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Memory reset locally, but failed to update your Firebase account.';
+      setPrefsSyncState('error');
+      setPrefsSyncError(msg);
+      throw new Error(msg);
     }
   }, [firebaseUser]);
 
   const handleSyncCreativePrefsCloud = useCallback(async () => {
-    if (!firebaseUser) throw new Error('Sign in first to sync preferences to your account.');
-    await syncCreativePreferencesToCloud(firebaseUser.uid, creativePrefs);
-  }, [firebaseUser, creativePrefs]);
+    if (!firebaseUser) {
+      setPrefsSyncState('local-only');
+      throw new Error('Sign in first to sync preferences to your account.');
+    }
+    setPrefsSyncState('syncing');
+    setPrefsSyncError('');
+    try {
+      const res = await syncCreativePreferencesToCloud(firebaseUser.uid, creativePrefs);
+      for (const item of feedbackList) {
+        await syncFeedbackToCloud(firebaseUser.uid, item);
+      }
+      setPrefsLastSyncedAt(res.syncedAt);
+      setPrefsSyncState('synced');
+      setPrefsSyncError('');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to sync preferences to your Firebase account.';
+      setPrefsSyncState('error');
+      setPrefsSyncError(msg);
+      throw new Error(msg);
+    }
+  }, [firebaseUser, creativePrefs, feedbackList]);
+
+  const handleImportCreativePreferences = useCallback(
+    async (nextPrefs: CreativePreferencesState, nextFeedback: UserFeedbackItem[]) => {
+      await saveCreativePreferencesLocal(nextPrefs, firebaseUser?.uid);
+      for (const item of nextFeedback) {
+        await saveFeedbackLocal(item, firebaseUser?.uid);
+      }
+      setCreativePrefs(nextPrefs);
+      setFeedbackList(nextFeedback);
+      setPrefsSyncError('');
+      setPrefsSyncState(firebaseUser ? 'unsynced' : 'local-only');
+      flashToast(
+        firebaseUser
+          ? 'Imported locally. Click Sync to Account to save to Firebase.'
+          : 'Imported preferences to local browser storage.'
+      );
+    },
+    [firebaseUser, flashToast]
+  );
 
   const handleHistoryChange = useCallback(
     (messages: AssistantChatMessage[]) => {
@@ -365,7 +470,15 @@ export default function App() {
       setFeedbackList((prev) => [item, ...prev]);
       saveFeedbackLocal(item, firebaseUser?.uid).catch(() => undefined);
       if (firebaseUser) {
-        syncFeedbackToCloud(firebaseUser.uid, item).catch(() => undefined);
+        setPrefsSyncState('unsynced');
+        syncFeedbackToCloud(firebaseUser.uid, item).catch((err) => {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Feedback saved locally, but cloud sync failed.';
+          setPrefsSyncState('error');
+          setPrefsSyncError(msg);
+        });
       }
       flashToast('Feedback saved to your learning memory.');
     },
@@ -377,7 +490,16 @@ export default function App() {
       await deleteFeedbackLocal(feedbackId);
       setFeedbackList((prev) => prev.filter((f) => f.id !== feedbackId));
       if (firebaseUser) {
-        await deleteFeedbackFromCloud(firebaseUser.uid, feedbackId).catch(() => undefined);
+        try {
+          await deleteFeedbackFromCloud(firebaseUser.uid, feedbackId);
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Feedback removed locally, but cloud deletion failed.';
+          setPrefsSyncState('error');
+          setPrefsSyncError(msg);
+        }
       }
     },
     [firebaseUser]
@@ -406,7 +528,7 @@ export default function App() {
   };
 
   const showPreview =
-    ['maker', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
+    ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
     studioPanelMode !== 'default';
 
   const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeSection) || NAV_ITEMS[1];
@@ -678,16 +800,32 @@ export default function App() {
                   onUpdateProject={updateProject}
                   onOpenMaker={() => handleNavigate('maker')}
                 />
+              ) : activeSection === 'kinetic' ? (
+                <KineticDirectorSection
+                  project={project}
+                  currentTime={currentTime}
+                  isPlaying={isPlaying}
+                  onTimeChange={setCurrentTime}
+                  onPlayingChange={setIsPlaying}
+                  onUpdateProject={updateProject}
+                  onOpenMusic={() => handleNavigate('music')}
+                  onOpenVoice={() => handleNavigate('voice')}
+                  onJumpToExport={() => setStudioPanelMode('export')}
+                />
               ) : activeSection === 'learning' ? (
                 <LearningPreferencesSection
                   preferences={creativePrefs}
                   feedbackList={feedbackList}
                   signedInEmail={firebaseUser?.email || null}
+                  syncState={prefsSyncState}
+                  lastSyncedAt={prefsLastSyncedAt}
+                  syncError={prefsSyncError}
                   onUpdatePreferences={handleUpdateCreativePrefs}
                   onDeleteEntry={handleDeletePrefEntry}
                   onResetMemory={handleResetCreativeMemory}
                   onDeleteFeedback={handleDeleteFeedback}
                   onSyncCloud={handleSyncCreativePrefsCloud}
+                  onImportPreferences={handleImportCreativePreferences}
                 />
               ) : activeSection === 'account' ? (
                 <AccountSettingsSection

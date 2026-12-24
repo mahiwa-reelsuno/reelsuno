@@ -74,6 +74,7 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
       setAnalysis(res);
       onUpdateProject((prev) => ({
         ...prev,
+        audioAnalysis: res,
         music: {
           ...prev.music,
           source: 'uploaded',
