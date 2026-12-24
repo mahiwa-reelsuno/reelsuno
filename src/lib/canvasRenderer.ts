@@ -1,16 +1,20 @@
-import type { ReelProject, ReelSlide, SubtitleCue } from '../types/reel';
+import type { ReelEmotion, ReelProject, ReelSlide, SubtitleCue, TextAnimationStyle } from '../types/reel';
+import { EMOTION_PRESETS } from './creativeDirector';
+import { renderEmotionLightingOverlay, renderParticleEffects } from './effectsRenderer';
 
 export class ImageBitmapCache {
   private map = new Map<string, HTMLImageElement>();
 
   async preloadProjectSlides(slides: ReelSlide[]): Promise<void> {
     await Promise.all(
-      slides.map((slide) =>
-        this.load(slide.imageUrl).catch((err) => {
-          console.warn(`Failed to preload slide "${slide.name}":`, err);
-          return null;
-        })
-      )
+      slides
+        .filter((s) => s.mediaType !== 'gradient' && s.mediaType !== 'video' && Boolean(s.imageUrl))
+        .map((slide) =>
+          this.load(slide.imageUrl).catch((err) => {
+            console.warn(`Failed to preload slide "${slide.name}":`, err);
+            return null;
+          })
+        )
     );
   }
 
@@ -89,6 +93,30 @@ function findSlideAtTime(slides: ReelSlide[], timeSec: number): ActiveSlideLooku
   return null;
 }
 
+function drawAnimatedGradientBg(
+  ctx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  colors: [string, string, string],
+  timeSec: number
+): void {
+  const driftX = Math.sin(timeSec * 0.22) * canvasW * 0.14;
+  const driftY = Math.cos(timeSec * 0.18) * canvasH * 0.1;
+  const grad = ctx.createRadialGradient(
+    canvasW * 0.5 + driftX,
+    canvasH * 0.34 + driftY,
+    canvasW * 0.06,
+    canvasW * 0.5,
+    canvasH * 0.52,
+    canvasH * 0.88
+  );
+  grad.addColorStop(0, colors[1]);
+  grad.addColorStop(0.55, colors[0]);
+  grad.addColorStop(1, colors[2]);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvasW, canvasH);
+}
+
 function drawSlideWithMotion(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement | undefined,
@@ -98,18 +126,38 @@ function drawSlideWithMotion(
   canvasH: number,
   alpha = 1,
   offsetY = 0,
-  extraScale = 1
+  extraScale = 1,
+  timeSec = 0,
+  fallbackColors: [string, string, string] = ['#160d29', '#291548', '#0c0814'],
+  videoEl?: HTMLVideoElement | null
 ): void {
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
 
-  if (!img || img.naturalWidth === 0) {
-    const grad = ctx.createLinearGradient(0, 0, canvasW, canvasH);
-    grad.addColorStop(0, '#160d29');
-    grad.addColorStop(0.5, '#291548');
-    grad.addColorStop(1, '#0c0814');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, offsetY, canvasW, canvasH);
+  if (slide.mediaType === 'gradient') {
+    drawAnimatedGradientBg(ctx, canvasW, canvasH, slide.gradientColors || fallbackColors, timeSec);
+    ctx.restore();
+    return;
+  }
+
+  const drawSource: CanvasImageSource | null =
+    slide.mediaType === 'video' && videoEl && videoEl.readyState >= 2
+      ? videoEl
+      : img && img.naturalWidth > 0
+        ? img
+        : null;
+
+  const srcW =
+    slide.mediaType === 'video' && videoEl && videoEl.videoWidth > 0
+      ? videoEl.videoWidth
+      : img?.naturalWidth || 0;
+  const srcH =
+    slide.mediaType === 'video' && videoEl && videoEl.videoHeight > 0
+      ? videoEl.videoHeight
+      : img?.naturalHeight || 0;
+
+  if (!drawSource || srcW === 0 || srcH === 0) {
+    drawAnimatedGradientBg(ctx, canvasW, canvasH, slide.gradientColors || fallbackColors, timeSec);
     ctx.restore();
     return;
   }
@@ -146,7 +194,7 @@ function drawSlideWithMotion(
   }
 
   const totalZoom = Math.max(1, slide.zoom || 1) * effectScale * extraScale;
-  const imgRatio = img.naturalWidth / img.naturalHeight;
+  const imgRatio = srcW / srcH;
   const canvasRatio = canvasW / canvasH;
 
   if (slide.fitMode === 'contain') {
@@ -154,7 +202,7 @@ function drawSlideWithMotion(
     ctx.globalAlpha = alpha * 0.35;
     const bgW = imgRatio > canvasRatio ? canvasH * imgRatio * 1.15 : canvasW * 1.15;
     const bgH = imgRatio > canvasRatio ? canvasH * 1.15 : (canvasW / imgRatio) * 1.15;
-    ctx.drawImage(img, (canvasW - bgW) / 2, (canvasH - bgH) / 2 + offsetY, bgW, bgH);
+    ctx.drawImage(drawSource, (canvasW - bgW) / 2, (canvasH - bgH) / 2 + offsetY, bgW, bgH);
     ctx.fillStyle = 'rgba(10, 7, 16, 0.55)';
     ctx.fillRect(0, offsetY, canvasW, canvasH);
     ctx.restore();
@@ -187,7 +235,7 @@ function drawSlideWithMotion(
   const drawX = (canvasW - drawW) / 2 + panPixelX;
   const drawY = (canvasH - drawH) / 2 + panPixelY + effectOffsetY + offsetY;
 
-  ctx.drawImage(img, drawX, drawY, drawW, drawH);
+  ctx.drawImage(drawSource, drawX, drawY, drawW, drawH);
 
   if (fadeOverlayAlpha > 0) {
     ctx.fillStyle = `rgba(10, 7, 16, ${fadeOverlayAlpha * 0.7})`;
@@ -230,30 +278,71 @@ function cleanWordForHighlightMatch(word: string): string {
   return word.replace(/[।,.;:!?"'()[\]—-]/g, '').trim().toLowerCase();
 }
 
+function getBeatStrength(beatTimes: number[] | undefined, timeSec: number): number {
+  if (!beatTimes || beatTimes.length === 0) return 0;
+  let best = 0;
+  for (let i = 0; i < beatTimes.length; i++) {
+    const diff = timeSec - beatTimes[i];
+    if (diff >= 0 && diff < 0.24) {
+      const s = 1 - diff / 0.24;
+      if (s > best) best = s;
+    }
+  }
+  return best;
+}
+
 function renderSubtitleCue(
   ctx: CanvasRenderingContext2D,
   cue: SubtitleCue,
   timeSec: number,
   project: ReelProject,
   canvasW: number,
-  canvasH: number
+  canvasH: number,
+  beatStrength: number
 ): void {
   const style = project.subtitleStyle;
   const scaleFactor = canvasW / 1080;
-  const fontSize = Math.round(Math.max(28, style.fontSize) * scaleFactor);
-  const lineHeight = Math.round(fontSize * 1.44);
+  const fontSize = Math.round(Math.max(30, style.fontSize) * scaleFactor);
+  // Generous line-height so Hindi upper/lower matras NEVER clip
+  const lineHeight = Math.round(fontSize * 1.56);
+  const anim: TextAnimationStyle = cue.animation || style.animation || 'glow';
+  const animSpeed = Math.max(0.5, Math.min(2.0, style.animationSpeed || 1));
+  const chosenFont = cue.fontFamily || style.fontFamily || 'Tiro Devanagari Hindi';
+  const textColor = cue.textColor || style.textColor || '#FFFFFF';
+  const glowColor = style.glowColor || EMOTION_PRESETS[cue.emotion || project.emotion || 'romantic'].glowColor;
 
-  const elapsed = timeSec - cue.startTime;
-  const remaining = cue.endTime - timeSec;
+  const cueDuration = Math.max(0.8, cue.endTime - cue.startTime);
+  const elapsed = Math.max(0, timeSec - cue.startTime);
+  const remaining = Math.max(0, cue.endTime - timeSec);
+  const progress = Math.min(1, elapsed / cueDuration);
+
+  const fadeWindow = Math.min(0.45, cueDuration * 0.25) / animSpeed;
   let cueAlpha = 1;
-  if (elapsed < 0.22) cueAlpha = Math.max(0, elapsed / 0.22);
-  else if (remaining < 0.22) cueAlpha = Math.max(0, remaining / 0.22);
+  if (elapsed < fadeWindow) cueAlpha = Math.max(0, elapsed / fadeWindow);
+  else if (remaining < fadeWindow) cueAlpha = Math.max(0, remaining / fadeWindow);
 
-  const yOffsetAnim = elapsed < 0.22 ? (1 - elapsed / 0.22) * 14 * scaleFactor : 0;
+  let yOffsetAnim = 0;
+  let textScale = 1;
+
+  if (anim === 'line-by-line' || anim === 'fade') {
+    yOffsetAnim = elapsed < fadeWindow ? (1 - elapsed / fadeWindow) * 24 * scaleFactor : 0;
+  } else if (anim === 'floating') {
+    yOffsetAnim = Math.sin(timeSec * 1.9 * animSpeed) * 11 * scaleFactor;
+  } else if (anim === 'cinematic-zoom') {
+    textScale = 0.92 + Math.min(1, progress * 1.2) * 0.14;
+  } else if (anim === '3d-pop') {
+    const enter = Math.min(1, elapsed / (0.28 / animSpeed));
+    textScale = 0.72 + Math.sin(enter * (Math.PI / 2)) * 0.31;
+    if (enter >= 1) textScale = 1.0;
+  } else if (anim === 'beat-sync') {
+    textScale = 1 + beatStrength * 0.085;
+  } else if (elapsed < 0.24) {
+    yOffsetAnim = (1 - elapsed / 0.24) * 14 * scaleFactor;
+  }
 
   ctx.save();
   ctx.globalAlpha = cueAlpha;
-  ctx.font = `600 ${fontSize}px "${style.fontFamily}", "Noto Sans Devanagari", sans-serif`;
+  ctx.font = `600 ${fontSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
   ctx.textBaseline = 'middle';
 
   const safeMaxWidth = canvasW * 0.78;
@@ -263,26 +352,33 @@ function renderSubtitleCue(
     return;
   }
 
-  const clampedVertPct = Math.max(18, Math.min(76, style.verticalPosition));
+  const clampedVertPct = Math.max(20, Math.min(76, style.verticalPosition));
   const blockHeight = wrappedLines.length * lineHeight;
   const centerY = (clampedVertPct / 100) * canvasH + yOffsetAnim;
+  const align = style.textAlign || 'center';
+
+  ctx.translate(canvasW / 2, centerY);
+  ctx.scale(textScale, textScale);
+  ctx.translate(-canvasW / 2, -centerY);
+
   const firstLineY = centerY - blockHeight / 2 + lineHeight / 2;
 
+  // Backdrop box (extra vertical padding protects Devanagari matras)
   if (style.backdropOpacity > 0) {
     let widestLine = 0;
     for (const lineWords of wrappedLines) {
       const w = ctx.measureText(lineWords.join(' ')).width;
       if (w > widestLine) widestLine = w;
     }
-    const padX = 32 * scaleFactor;
-    const padY = 20 * scaleFactor;
-    const boxW = Math.min(canvasW * 0.86, widestLine + padX * 2);
-    const boxH = blockHeight + padY * 1.4;
+    const padX = 36 * scaleFactor;
+    const padY = 28 * scaleFactor;
+    const boxW = Math.min(canvasW * 0.88, widestLine + padX * 2);
+    const boxH = blockHeight + padY * 1.5;
     const boxX = (canvasW - boxW) / 2;
     const boxY = centerY - boxH / 2;
-    const radius = 18 * scaleFactor;
+    const radius = 22 * scaleFactor;
 
-    ctx.fillStyle = `rgba(10, 7, 16, ${(style.backdropOpacity / 100) * 0.85})`;
+    ctx.fillStyle = `rgba(10, 7, 16, ${(style.backdropOpacity / 100) * 0.82})`;
     ctx.beginPath();
     ctx.roundRect(boxX, boxY, boxW, boxH, radius);
     ctx.fill();
@@ -295,26 +391,126 @@ function renderSubtitleCue(
       .filter(Boolean)
   );
 
+  // Word / Character reveal progress
+  const totalWords = wrappedLines.reduce((sum, l) => sum + l.length, 0);
+  const revealedWordsCount =
+    anim === 'word-by-word'
+      ? Math.max(1, Math.ceil(Math.min(1, progress * 1.28 * animSpeed) * totalWords))
+      : totalWords;
+
+  const fullTextStr = wrappedLines.map((l) => l.join(' ')).join(' ');
+  const totalChars = Array.from(fullTextStr).length;
+  const revealedCharsCount =
+    anim === 'typewriter'
+      ? Math.max(1, Math.ceil(Math.min(1, progress * 1.32 * animSpeed) * totalChars))
+      : totalChars;
+
+  // Shadows / Glow / Neon / 3D Depth
   const shadowAlpha = Math.max(0, Math.min(1, style.shadowIntensity / 100));
-  ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha * 0.92})`;
-  ctx.shadowBlur = 16 * scaleFactor * shadowAlpha;
-  ctx.shadowOffsetY = 3 * scaleFactor * shadowAlpha;
+  if (anim === 'glow') {
+    const pulse = 0.72 + Math.sin(timeSec * 3.1) * 0.28;
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 28 * scaleFactor * pulse;
+    ctx.shadowOffsetY = 0;
+  } else if (anim === 'neon') {
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 34 * scaleFactor;
+    ctx.shadowOffsetY = 0;
+  } else if (anim === '3d-pop') {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    ctx.shadowBlur = 6 * scaleFactor;
+    ctx.shadowOffsetX = 4 * scaleFactor;
+    ctx.shadowOffsetY = 6 * scaleFactor;
+  } else {
+    ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha * 0.92})`;
+    ctx.shadowBlur = 16 * scaleFactor * shadowAlpha;
+    ctx.shadowOffsetY = 3 * scaleFactor * shadowAlpha;
+  }
+
+  let runningWordIdx = 0;
+  let runningCharIdx = 0;
 
   wrappedLines.forEach((words, lineIdx) => {
     const fullLineText = words.join(' ');
     const lineWidth = ctx.measureText(fullLineText).width;
-    let cursorX = (canvasW - lineWidth) / 2;
+    let cursorX =
+      align === 'left'
+        ? canvasW * 0.1
+        : align === 'right'
+          ? canvasW * 0.9 - lineWidth
+          : (canvasW - lineWidth) / 2;
+
     const lineY = firstLineY + lineIdx * lineHeight;
     const spaceWidth = ctx.measureText(' ').width;
 
+    if (anim === 'typewriter') {
+      const graphemes = Array.from(fullLineText);
+      const remainingToShow = Math.max(0, revealedCharsCount - runningCharIdx);
+      const visible = graphemes.slice(0, remainingToShow).join('');
+      runningCharIdx += graphemes.length + 1;
+
+      if (visible) {
+        ctx.fillStyle = textColor;
+        ctx.fillText(visible, cursorX, lineY);
+        if (remainingToShow < graphemes.length && Math.floor(timeSec * 3) % 2 === 0) {
+          const vw = ctx.measureText(visible).width;
+          ctx.fillStyle = glowColor;
+          ctx.fillRect(cursorX + vw + 4 * scaleFactor, lineY - fontSize * 0.48, 3 * scaleFactor, fontSize * 0.96);
+        }
+      }
+      return;
+    }
+
     words.forEach((word, wIdx) => {
+      const showWord = runningWordIdx < revealedWordsCount;
+      runningWordIdx++;
+      if (!showWord) {
+        cursorX += ctx.measureText(word).width + (wIdx < words.length - 1 ? spaceWidth : 0);
+        return;
+      }
+
       const cleaned = cleanWordForHighlightMatch(word);
       const isHighlighted = cleaned.length > 0 && highlightSet.has(cleaned);
-      ctx.fillStyle = isHighlighted ? style.highlightColor : style.textColor;
+      const fillCol = isHighlighted ? style.highlightColor : textColor;
+
+      if (anim === '3d-pop') {
+        ctx.fillStyle = 'rgba(24, 16, 40, 0.85)';
+        ctx.fillText(word, cursorX + 3 * scaleFactor, lineY + 4 * scaleFactor);
+      }
+
+      if (anim === 'neon') {
+        ctx.save();
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = Math.max(1.5, 4 * scaleFactor);
+        ctx.strokeText(word, cursorX, lineY);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = fillCol;
       ctx.fillText(word, cursorX, lineY);
+
+      if (anim === 'glow') {
+        ctx.save();
+        ctx.globalAlpha = cueAlpha * 0.42;
+        ctx.fillText(word, cursorX, lineY);
+        ctx.restore();
+      }
+
       cursorX += ctx.measureText(word).width + (wIdx < words.length - 1 ? spaceWidth : 0);
     });
   });
+
+  // Particle-reveal shimmer sweep overlay
+  if (anim === 'particle-reveal' && progress < 0.45) {
+    const sweep = progress / 0.45;
+    const sweepX = canvasW * 0.12 + canvasW * 0.76 * sweep;
+    const shimmer = ctx.createRadialGradient(sweepX, centerY, 0, sweepX, centerY, 120 * scaleFactor);
+    shimmer.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
+    shimmer.addColorStop(0.5, `${glowColor}88`);
+    shimmer.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = shimmer;
+    ctx.fillRect(sweepX - 130 * scaleFactor, centerY - blockHeight, 260 * scaleFactor, blockHeight * 2);
+  }
 
   ctx.restore();
 }
@@ -334,7 +530,7 @@ function drawSafeZoneGuides(ctx: CanvasRenderingContext2D, canvasW: number, canv
 
   ctx.fillStyle = 'rgba(167, 139, 250, 0.85)';
   ctx.font = `500 ${Math.round((canvasW / 1080) * 22)}px "DM Sans", sans-serif`;
-  ctx.fillText('Instagram Reels Safe Area', left + 12, top + 28);
+  ctx.fillText('Reels / Shorts Safe Area', left + 12, top + 28);
   ctx.restore();
 }
 
@@ -343,7 +539,8 @@ export function renderReelFrame(
   project: ReelProject,
   imageCache: ImageBitmapCache,
   timeSec: number,
-  isExporting = false
+  isExporting = false,
+  bgVideoEl?: HTMLVideoElement | null
 ): void {
   const canvasW = ctx.canvas.width;
   const canvasH = ctx.canvas.height;
@@ -351,22 +548,20 @@ export function renderReelFrame(
   ctx.fillStyle = '#0a0710';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
+  const activeCue = project.subtitles.find((c) => timeSec >= c.startTime && timeSec <= c.endTime);
+  const activeEmotion: ReelEmotion = activeCue?.emotion || project.emotion || 'romantic';
+  const preset = EMOTION_PRESETS[activeEmotion] || EMOTION_PRESETS.romantic;
+  const effectIntensity01 = Math.max(
+    0,
+    Math.min(1, ((activeCue?.effectIntensity ?? project.effectIntensity ?? preset.effectIntensity) / 100))
+  );
+  const particleType = activeCue?.particleType || project.particleType || preset.particleType;
+  const beatStrength = getBeatStrength(project.music.beatTimes, timeSec);
+
   const active = findSlideAtTime(project.slides, timeSec);
 
   if (!active) {
-    const grad = ctx.createRadialGradient(
-      canvasW * 0.5,
-      canvasH * 0.38,
-      canvasW * 0.05,
-      canvasW * 0.5,
-      canvasH * 0.5,
-      canvasH * 0.75
-    );
-    grad.addColorStop(0, '#2a164d');
-    grad.addColorStop(0.55, '#150c28');
-    grad.addColorStop(1, '#09060f');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvasW, canvasH);
+    drawAnimatedGradientBg(ctx, canvasW, canvasH, preset.gradientColors, timeSec);
   } else {
     const currImg = imageCache.getSync(active.currentSlide.imageUrl);
 
@@ -376,11 +571,11 @@ export function renderReelFrame(
       const trans = active.currentSlide.transition;
 
       if (trans === 'slide-up') {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t * 0.4, -t * canvasH * 0.18);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, (1 - t) * canvasH);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t * 0.4, -t * canvasH * 0.18, 1, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, (1 - t) * canvasH, 1, timeSec, preset.gradientColors, bgVideoEl);
       } else if (trans === 'zoom-dissolve') {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t, 0, 1 + t * 0.18);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1.12 - t * 0.12);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1 - t, 0, 1 + t * 0.18, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1.12 - t * 0.12, timeSec, preset.gradientColors, bgVideoEl);
       } else if (trans === 'soft-flash') {
         drawSlideWithMotion(
           ctx,
@@ -389,100 +584,71 @@ export function renderReelFrame(
           t < 0.5 ? 1 : active.currentProgress,
           canvasW,
           canvasH,
-          1
+          1,
+          0,
+          1,
+          timeSec,
+          preset.gradientColors,
+          bgVideoEl
         );
-        const flashAlpha = (1 - Math.abs(t - 0.5) * 2) * 0.45;
-        ctx.fillStyle = `rgba(244, 114, 182, ${flashAlpha})`;
+        const flashAlpha = (1 - Math.abs(t - 0.5) * 2) * 0.48;
+        ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
         ctx.fillRect(0, 0, canvasW, canvasH);
       } else {
-        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1);
-        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t);
+        drawSlideWithMotion(ctx, prevImg, active.prevSlide, 1, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
+        drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, t, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
       }
     } else {
-      drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1);
+      drawSlideWithMotion(ctx, currImg, active.currentSlide, active.currentProgress, canvasW, canvasH, 1, 0, 1, timeSec, preset.gradientColors, bgVideoEl);
     }
   }
 
-  // Template-specific atmospheric grading overlays
-  const template = project.reelTemplate || 'Romantic';
-  if (template === 'Romantic') {
-    const roseTint = ctx.createRadialGradient(
-      canvasW * 0.5,
-      canvasH * 0.3,
-      canvasW * 0.1,
-      canvasW * 0.5,
-      canvasH * 0.5,
-      canvasH * 0.72
-    );
-    roseTint.addColorStop(0, 'rgba(244, 114, 182, 0.14)');
-    roseTint.addColorStop(1, 'rgba(26, 8, 34, 0.52)');
-    ctx.fillStyle = roseTint;
+  // Dynamic beat flash pulse for attitude / motivational moods
+  if (beatStrength > 0.2 && (activeEmotion === 'attitude' || activeEmotion === 'motivational')) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${beatStrength * 0.08 * effectIntensity01})`;
     ctx.fillRect(0, 0, canvasW, canvasH);
-  } else if (template === 'Sad') {
-    const sadTint = ctx.createLinearGradient(0, 0, 0, canvasH);
-    sadTint.addColorStop(0, 'rgba(15, 23, 42, 0.48)');
-    sadTint.addColorStop(0.5, 'rgba(30, 41, 59, 0.24)');
-    sadTint.addColorStop(1, 'rgba(8, 12, 24, 0.72)');
-    ctx.fillStyle = sadTint;
-    ctx.fillRect(0, 0, canvasW, canvasH);
-  } else if (template === 'Royal') {
-    const royalTint = ctx.createRadialGradient(
-      canvasW * 0.5,
-      canvasH * 0.5,
-      canvasW * 0.18,
-      canvasW * 0.5,
-      canvasH * 0.5,
-      canvasH * 0.78
-    );
-    royalTint.addColorStop(0, 'rgba(88, 28, 135, 0.10)');
-    royalTint.addColorStop(1, 'rgba(12, 6, 20, 0.62)');
-    ctx.fillStyle = royalTint;
-    ctx.fillRect(0, 0, canvasW, canvasH);
-
-    // Subtle double gold frame border
-    const pad = Math.round(canvasW * 0.048);
-    ctx.save();
-    ctx.strokeStyle = 'rgba(245, 199, 126, 0.48)';
-    ctx.lineWidth = Math.max(1.5, (canvasW / 1080) * 3);
-    ctx.strokeRect(pad, pad, canvasW - pad * 2, canvasH - pad * 2);
-    const innerPad = pad + Math.round(canvasW * 0.014);
-    ctx.strokeStyle = 'rgba(245, 199, 126, 0.24)';
-    ctx.lineWidth = Math.max(1, (canvasW / 1080) * 1.5);
-    ctx.strokeRect(innerPad, innerPad, canvasW - innerPad * 2, canvasH - innerPad * 2);
-    ctx.restore();
-  } else if (template === 'Cinematic') {
-    const barH = Math.round(canvasH * 0.085);
-    ctx.fillStyle = 'rgba(4, 3, 8, 0.92)';
-    ctx.fillRect(0, 0, canvasW, barH);
-    ctx.fillRect(0, canvasH - barH, canvasW, barH);
   }
 
+  // Emotion Cinematic Lighting Overlay
+  renderEmotionLightingOverlay(
+    ctx,
+    canvasW,
+    canvasH,
+    activeEmotion,
+    effectIntensity01,
+    timeSec,
+    activeCue?.lightingColor
+  );
+
+  // Contrast scrim for crisp Devanagari legibility
   const scrim = ctx.createLinearGradient(0, 0, 0, canvasH);
-  scrim.addColorStop(0, 'rgba(8, 5, 14, 0.45)');
-  scrim.addColorStop(0.28, 'rgba(8, 5, 14, 0.06)');
-  scrim.addColorStop(0.55, 'rgba(8, 5, 14, 0.32)');
-  scrim.addColorStop(1, 'rgba(8, 5, 14, 0.80)');
+  scrim.addColorStop(0, 'rgba(8, 5, 14, 0.36)');
+  scrim.addColorStop(0.32, 'rgba(8, 5, 14, 0.05)');
+  scrim.addColorStop(0.58, 'rgba(8, 5, 14, 0.28)');
+  scrim.addColorStop(1, 'rgba(8, 5, 14, 0.78)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, canvasW, canvasH);
 
-  const activeCue = project.subtitles.find((c) => timeSec >= c.startTime && timeSec <= c.endTime);
+  // Emotion Particles Engine
+  renderParticleEffects(ctx, canvasW, canvasH, particleType, effectIntensity01, timeSec, beatStrength);
+
+  // Animated Hindi / Hinglish Shayari Text
   if (activeCue) {
-    renderSubtitleCue(ctx, activeCue, timeSec, project, canvasW, canvasH);
+    renderSubtitleCue(ctx, activeCue, timeSec, project, canvasW, canvasH, beatStrength);
   }
 
-  // Tasteful ReelSuno branding watermark (enabled by default)
+  // Subtle ReelSuno watermark
   if (project.showBranding !== false) {
     const brandScale = canvasW / 1080;
     const brandFontSize = Math.round(28 * brandScale);
-    const brandY = template === 'Cinematic' ? canvasH * 0.045 : canvasH * 0.095;
+    const brandY = canvasH * 0.088;
     ctx.save();
     ctx.font = `700 ${brandFontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.7)';
     ctx.shadowBlur = 10 * brandScale;
-    ctx.fillStyle =
-      template === 'Royal' ? 'rgba(245, 199, 126, 0.82)' : 'rgba(255, 255, 255, 0.72)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
     ctx.fillText('ReelSuno', canvasW / 2, brandY);
     ctx.restore();
   }

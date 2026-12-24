@@ -26,13 +26,11 @@ import {
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import type {
-  DesignedVoicePersona,
-  EmotionProfile,
+  CreativePreferencesState,
   FavoriteShayariItem,
-  FavoriteVoiceEntry,
-  NarrationProjectItem,
   ReelProject,
   SavedAudioItem,
+  UserFeedbackItem,
   UserProfileRecord,
 } from '../types/reel';
 
@@ -74,14 +72,6 @@ export function getConfiguredFirebaseProjectId(): string | null {
   return firebaseEnvConfig.projectId || null;
 }
 
-export function hasFirebaseWebApiKey(): boolean {
-  return Boolean(
-    firebaseEnvConfig.apiKey &&
-      !firebaseEnvConfig.apiKey.startsWith('YOUR_') &&
-      !firebaseEnvConfig.apiKey.startsWith('MY_')
-  );
-}
-
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
@@ -117,227 +107,6 @@ export async function signInWithGoogleNewFirebase(): Promise<User> {
   return cred.user;
 }
 
-export async function signOutNewFirebase(): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services) return;
-  await signOut(services.auth);
-}
-
-export async function syncProjectToCloudFirestore(project: ReelProject): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) {
-    throw new Error('Sign in with your reelsuno-e37d8 Google account before syncing to Firestore.');
-  }
-  const uid = services.auth.currentUser.uid;
-  const docRef = doc(services.db, 'users', uid, 'reelProjects', project.id);
-
-  const cloudSafeSlides = project.slides.map((s) => ({
-    ...s,
-    imageUrl: s.imageUrl.length > 120_000 ? '' : s.imageUrl,
-  }));
-  const cloudSafeVoice = {
-    ...project.voiceover,
-    audioDataUrl: project.voiceover.audioDataUrl.length > 150_000 ? '' : project.voiceover.audioDataUrl,
-  };
-
-  await setDoc(docRef, {
-    ...project,
-    slides: cloudSafeSlides,
-    voiceover: cloudSafeVoice,
-    ownerId: uid,
-    title: project.title.slice(0, 200),
-    shayariText: project.shayariText.slice(0, 5000),
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function fetchProjectsFromCloudFirestore(): Promise<ReelProject[]> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return [];
-  const uid = services.auth.currentUser.uid;
-  const colRef = collection(services.db, 'users', uid, 'reelProjects');
-  const q = query(colRef, orderBy('updatedAt', 'desc'), limit(50));
-  const snap = await getDocs(q);
-  const results: ReelProject[] = [];
-  snap.forEach((docSnap) => {
-    results.push(docSnap.data() as ReelProject);
-  });
-  return results;
-}
-
-export async function deleteProjectFromCloudFirestore(projectId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'reelProjects', projectId));
-}
-
-export async function syncFavoriteShayariToCloud(fav: FavoriteShayariItem): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) {
-    throw new Error('Sign in with your reelsuno-e37d8 Google account before syncing favourites.');
-  }
-  const uid = services.auth.currentUser.uid;
-  await setDoc(doc(services.db, 'users', uid, 'favoriteShayari', fav.id), {
-    ...fav,
-    ownerId: uid,
-    title: fav.title.slice(0, 200),
-    shayariText: fav.shayariText.slice(0, 5000),
-    theme: fav.theme.slice(0, 40),
-  });
-}
-
-export async function fetchFavoriteShayariFromCloud(): Promise<FavoriteShayariItem[]> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return [];
-  const uid = services.auth.currentUser.uid;
-  const q = query(
-    collection(services.db, 'users', uid, 'favoriteShayari'),
-    orderBy('createdAt', 'desc'),
-    limit(100)
-  );
-  const snap = await getDocs(q);
-  const items: FavoriteShayariItem[] = [];
-  snap.forEach((d) => items.push(d.data() as FavoriteShayariItem));
-  return items;
-}
-
-export async function deleteFavoriteShayariFromCloud(favId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'favoriteShayari', favId));
-}
-
-export async function syncSavedAudioMetadataToCloud(item: SavedAudioItem): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  // Store metadata only (binary audio stays in IndexedDB to stay under Firestore 1MB limit)
-  await setDoc(doc(services.db, 'users', uid, 'savedAudio', item.id), {
-    id: item.id,
-    ownerId: uid,
-    title: item.title.slice(0, 200),
-    shayariText: item.shayariText.slice(0, 2000),
-    voiceId: item.voiceId,
-    voiceLabel: item.voiceLabel.slice(0, 140),
-    gender: item.gender,
-    style: item.style,
-    speed: item.speed,
-    pitch: item.pitch,
-    durationSec: item.durationSec,
-    mimeType: item.mimeType,
-    createdAt: item.createdAt,
-  });
-}
-
-export async function deleteSavedAudioFromCloud(audioId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'savedAudio', audioId));
-}
-
-export async function syncVoicePersonaToCloud(persona: DesignedVoicePersona): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await setDoc(doc(services.db, 'users', uid, 'voicePersonas', persona.id), {
-    ...persona,
-    ownerId: uid,
-    name: persona.name.slice(0, 120),
-    styleDescription: persona.styleDescription.slice(0, 600),
-  });
-}
-
-export async function fetchVoicePersonasFromCloud(): Promise<DesignedVoicePersona[]> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return [];
-  const uid = services.auth.currentUser.uid;
-  const q = query(
-    collection(services.db, 'users', uid, 'voicePersonas'),
-    orderBy('createdAt', 'desc'),
-    limit(50)
-  );
-  const snap = await getDocs(q);
-  const items: DesignedVoicePersona[] = [];
-  snap.forEach((d) => items.push(d.data() as DesignedVoicePersona));
-  return items;
-}
-
-export async function deleteVoicePersonaFromCloud(personaId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'voicePersonas', personaId));
-}
-
-export async function syncNarrationProjectToCloud(item: NarrationProjectItem): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await setDoc(doc(services.db, 'users', uid, 'narrationProjects', item.id), {
-    ...item,
-    ownerId: uid,
-    title: item.title.slice(0, 200),
-    scriptText: item.scriptText.slice(0, 5000),
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-export async function fetchNarrationProjectsFromCloud(): Promise<NarrationProjectItem[]> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return [];
-  const uid = services.auth.currentUser.uid;
-  const q = query(
-    collection(services.db, 'users', uid, 'narrationProjects'),
-    orderBy('updatedAt', 'desc'),
-    limit(50)
-  );
-  const snap = await getDocs(q);
-  const items: NarrationProjectItem[] = [];
-  snap.forEach((d) => items.push(d.data() as NarrationProjectItem));
-  return items;
-}
-
-export async function deleteNarrationProjectFromCloud(projectId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'narrationProjects', projectId));
-}
-
-export async function syncFavoriteVoiceToCloud(entry: FavoriteVoiceEntry): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await setDoc(doc(services.db, 'users', uid, 'favoriteVoices', entry.id), {
-    ...entry,
-    ownerId: uid,
-    name: entry.name.slice(0, 120),
-  });
-}
-
-export async function deleteFavoriteVoiceFromCloud(entryId: string): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await deleteDoc(doc(services.db, 'users', uid, 'favoriteVoices', entryId));
-}
-
-export async function syncCustomEmotionToCloud(profile: EmotionProfile): Promise<void> {
-  const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return;
-  const uid = services.auth.currentUser.uid;
-  await setDoc(doc(services.db, 'users', uid, 'customEmotionProfiles', profile.id), {
-    ...profile,
-    ownerId: uid,
-    name: profile.name.slice(0, 120),
-    updatedAt: new Date().toISOString(),
-  });
-}
-
-// ── Email/Password Auth, ID Token & Connection Center Profile Helpers ──
 export async function signInWithEmailNewFirebase(email: string, password: string): Promise<User> {
   const services = ensureFirebaseServices();
   if (!services) {
@@ -377,14 +146,10 @@ export async function sendPasswordResetNewFirebase(email: string): Promise<void>
   await sendPasswordResetEmail(services.auth, email.trim());
 }
 
-export async function getCurrentUserIdToken(forceRefresh = false): Promise<string | null> {
+export async function signOutNewFirebase(): Promise<void> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) return null;
-  try {
-    return await services.auth.currentUser.getIdToken(forceRefresh);
-  } catch {
-    return null;
-  }
+  if (!services) return;
+  await signOut(services.auth);
 }
 
 export async function ensureUserProfileInFirestore(user: User): Promise<UserProfileRecord> {
@@ -395,8 +160,7 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
     email: user.email || '',
     displayName: user.displayName || (user.email ? user.email.split('@')[0] : 'ReelSuno Creator'),
     authProvider: providerId === 'google.com' ? 'google' : 'password',
-    setupCompleted: false,
-    dailyVoiceCharTarget: 5000,
+    setupCompleted: true,
     createdAt: now,
     lastLoginAt: now,
     updatedAt: now,
@@ -428,42 +192,199 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
   return fallbackProfile;
 }
 
-export async function markUserSetupCompletedInFirestore(
+// ── Reel Projects ──
+export async function syncProjectToCloudFirestore(project: ReelProject): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) {
+    throw new Error('Sign in with your reelsuno-e37d8 account before syncing to Firestore.');
+  }
+  const uid = services.auth.currentUser.uid;
+  const docRef = doc(services.db, 'users', uid, 'reelProjects', project.id);
+
+  // Strip huge inline binary data URLs so documents stay cleanly below Firestore's 1MB limit
+  const cloudSafeSlides = project.slides.map((s) => ({
+    ...s,
+    imageUrl: s.imageUrl.length > 120_000 ? '' : s.imageUrl,
+  }));
+  const cloudSafeVoice = {
+    ...project.voiceover,
+    audioDataUrl: project.voiceover.audioDataUrl.length > 150_000 ? '' : project.voiceover.audioDataUrl,
+  };
+  const cloudSafeMusic = {
+    ...project.music,
+    uploadedDataUrl:
+      project.music.uploadedDataUrl && project.music.uploadedDataUrl.length > 150_000
+        ? ''
+        : project.music.uploadedDataUrl,
+  };
+
+  await setDoc(docRef, {
+    ...project,
+    slides: cloudSafeSlides,
+    voiceover: cloudSafeVoice,
+    music: cloudSafeMusic,
+    ownerId: uid,
+    title: project.title.slice(0, 200),
+    shayariText: project.shayariText.slice(0, 5000),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function fetchProjectsFromCloudFirestore(): Promise<ReelProject[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const q = query(
+    collection(services.db, 'users', uid, 'reelProjects'),
+    orderBy('updatedAt', 'desc'),
+    limit(50)
+  );
+  const snap = await getDocs(q);
+  const results: ReelProject[] = [];
+  snap.forEach((docSnap) => results.push(docSnap.data() as ReelProject));
+  return results;
+}
+
+export async function deleteProjectFromCloudFirestore(projectId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  await deleteDoc(doc(services.db, 'users', services.auth.currentUser.uid, 'reelProjects', projectId));
+}
+
+// ── Creative Preferences & Learning Memory (UID-isolated) ──
+export async function syncCreativePreferencesToCloud(
   uid: string,
-  completed: boolean
+  prefs: CreativePreferencesState
 ): Promise<void> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
   const now = new Date().toISOString();
-  await setDoc(
-    doc(services.db, 'users', uid),
-    {
-      uid,
-      setupCompleted: completed,
-      ...(completed ? { setupCompletedAt: now } : {}),
-      updatedAt: now,
-    },
-    { merge: true }
-  );
+  await setDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default'), {
+    ownerId: uid,
+    learningEnabled: prefs.learningEnabled,
+    preferredFont: prefs.preferredFont,
+    preferredFontSize: prefs.preferredFontSize,
+    preferredTextAlign: prefs.preferredTextAlign,
+    preferredTextColor: prefs.preferredTextColor,
+    preferredHighlightColor: prefs.preferredHighlightColor,
+    preferredGlowColor: prefs.preferredGlowColor,
+    preferredAnimation: prefs.preferredAnimation,
+    preferredAnimationSpeed: prefs.preferredAnimationSpeed,
+    preferredTransition: prefs.preferredTransition,
+    preferredMusicVolume: prefs.preferredMusicVolume,
+    preferredVoiceVolume: prefs.preferredVoiceVolume,
+    preferredDuration: prefs.preferredDuration,
+    preferredUseEmojis: prefs.preferredUseEmojis,
+    preferredEffectIntensity: prefs.preferredEffectIntensity,
+    emotionEffects: prefs.emotionEffects || {},
+    updatedAt: now,
+  });
+
+  await setDoc(doc(services.db, 'users', uid, 'learningMemory', 'default'), {
+    ownerId: uid,
+    learningEnabled: prefs.learningEnabled,
+    savedEntries: (prefs.savedEntries || []).slice(0, 80),
+    updatedAt: now,
+  });
 }
 
-export async function syncConnectionMetaToFirestore(
-  uid: string,
-  provider: 'gemini' | 'openai',
-  meta: { status: string; source: string; maskedKeyHint?: string; verifiedAt?: string }
-): Promise<void> {
+export async function fetchCreativePreferencesFromCloud(
+  uid: string
+): Promise<Partial<CreativePreferencesState> | null> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return null;
+  const [prefSnap, memSnap] = await Promise.all([
+    getDoc(doc(services.db, 'users', uid, 'creativePreferences', 'default')),
+    getDoc(doc(services.db, 'users', uid, 'learningMemory', 'default')),
+  ]);
+  if (!prefSnap.exists() && !memSnap.exists()) return null;
+  const prefData = prefSnap.exists() ? (prefSnap.data() as Partial<CreativePreferencesState>) : {};
+  const memData = memSnap.exists()
+    ? (memSnap.data() as { savedEntries?: CreativePreferencesState['savedEntries']; learningEnabled?: boolean })
+    : {};
+  return {
+    ...prefData,
+    ...(Array.isArray(memData.savedEntries) ? { savedEntries: memData.savedEntries } : {}),
+    ...(typeof memData.learningEnabled === 'boolean' ? { learningEnabled: memData.learningEnabled } : {}),
+  };
+}
+
+// ── User Feedback ──
+export async function syncFeedbackToCloud(uid: string, item: UserFeedbackItem): Promise<void> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
-  // Strictly non-secret metadata only — raw API keys never enter Firestore
-  await setDoc(doc(services.db, 'users', uid, 'connectionMeta', provider), {
+  await setDoc(doc(services.db, 'users', uid, 'feedback', item.id), {
+    ...item,
     ownerId: uid,
-    provider,
-    status: meta.status,
-    source: meta.source,
-    maskedKeyHint: meta.maskedKeyHint || '',
-    verifiedAt: meta.verifiedAt || '',
-    updatedAt: new Date().toISOString(),
+    note: (item.note || '').slice(0, 600),
   });
+}
+
+export async function deleteFeedbackFromCloud(uid: string, feedbackId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  await deleteDoc(doc(services.db, 'users', uid, 'feedback', feedbackId));
+}
+
+// ── Favourite Shayari ──
+export async function syncFavoriteShayariToCloud(fav: FavoriteShayariItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) {
+    throw new Error('Sign in with your reelsuno-e37d8 account before syncing favourites.');
+  }
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'favoriteShayari', fav.id), {
+    ...fav,
+    ownerId: uid,
+    title: fav.title.slice(0, 200),
+    shayariText: fav.shayariText.slice(0, 5000),
+    theme: fav.theme.slice(0, 40),
+  });
+}
+
+export async function fetchFavoriteShayariFromCloud(): Promise<FavoriteShayariItem[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return [];
+  const uid = services.auth.currentUser.uid;
+  const q = query(
+    collection(services.db, 'users', uid, 'favoriteShayari'),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
+  const snap = await getDocs(q);
+  const items: FavoriteShayariItem[] = [];
+  snap.forEach((d) => items.push(d.data() as FavoriteShayariItem));
+  return items;
+}
+
+export async function deleteFavoriteShayariFromCloud(favId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  await deleteDoc(doc(services.db, 'users', services.auth.currentUser.uid, 'favoriteShayari', favId));
+}
+
+// ── Saved Audio Metadata ──
+export async function syncSavedAudioMetadataToCloud(item: SavedAudioItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'savedAudio', item.id), {
+    id: item.id,
+    ownerId: uid,
+    title: item.title.slice(0, 200),
+    shayariText: item.shayariText.slice(0, 2000),
+    voiceLabel: item.voiceLabel.slice(0, 140),
+    speed: item.speed,
+    durationSec: item.durationSec,
+    mimeType: item.mimeType,
+    createdAt: item.createdAt,
+  });
+}
+
+export async function deleteSavedAudioFromCloud(audioId: string): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  await deleteDoc(doc(services.db, 'users', services.auth.currentUser.uid, 'savedAudio', audioId));
 }
 
 export async function verifyFirebaseConnectivity(uid: string): Promise<{
@@ -474,23 +395,11 @@ export async function verifyFirebaseConnectivity(uid: string): Promise<{
   storageMessage: string;
 }> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) {
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
     return {
       authOk: false,
       firestoreOk: false,
       firestoreMessage: 'Sign in first to verify database access.',
-      storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
-      storageMessage: firebaseEnvConfig.storageBucket
-        ? `Bucket configured: ${firebaseEnvConfig.storageBucket}`
-        : 'Storage bucket not configured.',
-    };
-  }
-
-  if (services.auth.currentUser.uid !== uid) {
-    return {
-      authOk: false,
-      firestoreOk: false,
-      firestoreMessage: 'Signed-in account UID does not match requested profile.',
       storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
       storageMessage: firebaseEnvConfig.storageBucket
         ? `Bucket configured: ${firebaseEnvConfig.storageBucket}`
@@ -508,23 +417,22 @@ export async function verifyFirebaseConnectivity(uid: string): Promise<{
       : 'Firestore reachable — profile will be created on first save.';
   } catch (err) {
     firestoreOk = false;
-    const rawMsg =
-      err instanceof Error ? err.message : 'Firestore read permission denied or API disabled.';
+    const rawMsg = err instanceof Error ? err.message : 'Firestore read permission denied.';
     if (/permission[-_ ]denied|missing or insufficient permissions/i.test(rawMsg)) {
       firestoreMessage =
-        'Missing or insufficient permissions on reelsuno-e37d8. Deploy updated firestore.rules using: firebase deploy --only firestore:rules --project reelsuno-e37d8';
+        'Missing or insufficient permissions on reelsuno-e37d8. Deploy rules: firebase deploy --only firestore:rules --project reelsuno-e37d8';
     } else {
       firestoreMessage = rawMsg;
     }
   }
 
   return {
-    authOk: services.auth.currentUser.uid === uid,
+    authOk: true,
     firestoreOk,
     firestoreMessage,
     storageConfigured: Boolean(firebaseEnvConfig.storageBucket),
     storageMessage: firebaseEnvConfig.storageBucket
-      ? `Storage bucket configured (${firebaseEnvConfig.storageBucket}). Audio/video blobs stay local unless Storage rules are enabled.`
+      ? `Storage bucket configured (${firebaseEnvConfig.storageBucket}). Media stays local unless Storage rules are enabled.`
       : 'Storage bucket not configured.',
   };
 }

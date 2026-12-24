@@ -70,6 +70,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
     project.voiceover.source,
     project.voiceover.audioDataUrl.slice(0, 64),
     project.voiceover.audioDataUrl.length,
+    project.voiceover.startOffsetSec || 0,
     project.voiceover.speed,
     project.voiceover.volume,
     project.music.source,
@@ -77,6 +78,11 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
     project.music.uploadedDataUrl?.length || 0,
     project.music.volume,
     project.music.autoDuckWhenVoicePlays,
+    project.music.trimStartSec || 0,
+    project.music.trimEndSec || 0,
+    project.music.fadeInSec || 0,
+    project.music.fadeOutSec || 0,
+    project.music.loop === false ? 0 : 1,
   ].join('::');
 
   useEffect(() => {

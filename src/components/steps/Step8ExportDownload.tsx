@@ -95,6 +95,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
         height: output.height,
         durationSec: output.durationSec,
         fileSizeBytes: output.fileSizeBytes,
+        format: output.format,
         encoderUsed: output.encoderUsed,
         mp4Blob: output.mp4Blob,
       };
@@ -128,7 +129,8 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
       .replace(/[^\p{L}\p{N}_-]+/gu, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 48);
-    const filename = `${safeTitle || 'reelsuno-reel'}-${project.resolution}.mp4`;
+    const ext = exportedResult.format === 'webm' ? 'webm' : 'mp4';
+    const filename = `${safeTitle || 'reelsuno-reel'}-${project.resolution}.${ext}`;
 
     const a = document.createElement('a');
     a.href = exportedVideoUrl;
@@ -281,7 +283,11 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-emerald-300 text-sm font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>MP4 Ready for Download · आपका MP4 तैयार है!</span>
+              <span>
+                {exportedResult.format === 'webm'
+                  ? 'WebM Reel Ready · आपका वीडियो तैयार है!'
+                  : 'MP4 Ready for Download · आपका MP4 तैयार है!'}
+              </span>
             </div>
 
             <div className="text-xs text-zinc-300 font-mono-num">
@@ -329,7 +335,13 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
                 </p>
                 <p>
                   <span className="text-zinc-500">Container:</span>{' '}
-                  <span className="text-white">ISO MP4 (9:16 Video + AAC Audio)</span>
+                  <span className="text-white">
+                    {exportedResult.encoderUsed === 'webcodecs-h264-aac'
+                      ? 'ISO MP4 (H.264 + AAC via WebCodecs)'
+                      : exportedResult.encoderUsed === 'ffmpeg-wasm-mp4'
+                        ? 'ISO MP4 (FFmpeg WASM)'
+                        : 'WebM (Browser MediaRecorder Fallback)'}
+                  </span>
                 </p>
               </div>
 
@@ -339,7 +351,9 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
                 className="w-full inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Download MP4 ({formatBytes(exportedResult.fileSizeBytes)})</span>
+                <span>
+                  Download {exportedResult.format === 'webm' ? 'WebM' : 'MP4'} ({formatBytes(exportedResult.fileSizeBytes)})
+                </span>
               </button>
 
               {project.caption && (

@@ -323,6 +323,73 @@ service cloud.firestore {
         && isValidTimestamp(request.resource.data.updatedAt);
     }
 
+    // ── Creative Preferences (UID-isolated, owner-only) ──
+    match /users/{userId}/creativePreferences/{prefId} {
+      allow read, delete: if isOwner(userId);
+
+      allow create, update: if isOwner(userId)
+        && hasNoSecretFields()
+        && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
+        && ownerIdUnchanged(userId)
+        && optionalUidUnchanged(userId)
+        && isValidTimestamp(request.resource.data.updatedAt)
+        && (
+          !('learningEnabled' in request.resource.data)
+          || request.resource.data.learningEnabled is bool
+        )
+        && (
+          !('preferredMusicVolume' in request.resource.data)
+          || (request.resource.data.preferredMusicVolume is number
+              && request.resource.data.preferredMusicVolume >= 0
+              && request.resource.data.preferredMusicVolume <= 100)
+        )
+        && (
+          !('preferredVoiceVolume' in request.resource.data)
+          || (request.resource.data.preferredVoiceVolume is number
+              && request.resource.data.preferredVoiceVolume >= 0
+              && request.resource.data.preferredVoiceVolume <= 150)
+        )
+        && (
+          !('preferredFontSize' in request.resource.data)
+          || (request.resource.data.preferredFontSize is number
+              && request.resource.data.preferredFontSize >= 24
+              && request.resource.data.preferredFontSize <= 100)
+        );
+    }
+
+    // ── Personal Learning Memory (UID-isolated, owner-only) ──
+    match /users/{userId}/learningMemory/{memoryId} {
+      allow read, delete: if isOwner(userId);
+
+      allow create, update: if isOwner(userId)
+        && hasNoSecretFields()
+        && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
+        && ownerIdUnchanged(userId)
+        && optionalUidUnchanged(userId)
+        && isValidTimestamp(request.resource.data.updatedAt)
+        && (
+          !('learningEnabled' in request.resource.data)
+          || request.resource.data.learningEnabled is bool
+        );
+    }
+
+    // ── Reel Feedback Log (UID-isolated, owner-only) ──
+    match /users/{userId}/feedback/{feedbackId} {
+      allow read, delete: if isOwner(userId);
+
+      allow create, update: if isOwner(userId)
+        && hasNoSecretFields()
+        && request.resource.data.keys().hasAll(['ownerId', 'rating', 'createdAt'])
+        && ownerIdUnchanged(userId)
+        && optionalUidUnchanged(userId)
+        && request.resource.data.rating in ['love', 'good', 'adjust']
+        && isValidTimestamp(request.resource.data.createdAt)
+        && (
+          !('note' in request.resource.data)
+          || (request.resource.data.note is string && request.resource.data.note.size() <= 600)
+        );
+    }
+
     // ── Default deny everything else ──
     match /{document=**} {
       allow read, write: if false;

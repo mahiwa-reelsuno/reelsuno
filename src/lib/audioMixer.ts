@@ -26,7 +26,9 @@ export function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer {
 }
 
 export async function decodeDataUrlToAudioBuffer(dataUrl: string): Promise<AudioBuffer> {
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const tempCtx = new AudioCtx();
   try {
     const arrayBuffer = dataUrlToArrayBuffer(dataUrl);
@@ -54,13 +56,13 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
 
   let decodedVoice: AudioBuffer | null = null;
-  const voiceStartOffset = 0.45;
+  const voiceStartOffset = Math.max(0, Math.min(durationSec - 1, project.voiceover.startOffsetSec ?? 0.35));
 
   if (project.voiceover.source !== 'none' && project.voiceover.audioDataUrl) {
     try {
       decodedVoice = await decodeDataUrlToAudioBuffer(project.voiceover.audioDataUrl);
     } catch (err) {
-      console.warn('Could not decode voiceover track:', err);
+      console.warn('Could not decode uploaded voiceover track:', err);
     }
   }
 
@@ -80,8 +82,8 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
   }
 
   const voiceSpeed = Math.max(0.75, Math.min(1.3, project.voiceover.speed || 1.0));
-  const voiceGainMultiplier = Math.max(0, Math.min(1.5, project.voiceover.volume / 100));
-  const musicBaseGain = Math.max(0, Math.min(1.0, project.music.volume / 100));
+  const voiceGainMultiplier = Math.max(0, Math.min(1.5, (project.voiceover.volume ?? 100) / 100));
+  const musicBaseGain = Math.max(0, Math.min(1.0, (project.music.volume ?? 48) / 100));
 
   if (decodedVoice && voiceGainMultiplier > 0) {
     const voiceSource = offline.createBufferSource();
@@ -89,9 +91,9 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
     voiceSource.playbackRate.setValueAtTime(voiceSpeed, 0);
 
     const voiceGain = offline.createGain();
-    voiceGain.gain.setValueAtTime(voiceGainMultiplier, 0);
+    voiceGain.gain.setValueAtTime(voiceGainMultiplier, voiceStartOffset);
     if (voiceStartOffset + decodedVoice.duration / voiceSpeed > durationSec - 0.5) {
-      voiceGain.gain.setValueAtTime(voiceGainMultiplier, Math.max(0, durationSec - 0.6));
+      voiceGain.gain.setValueAtTime(voiceGainMultiplier, Math.max(voiceStartOffset, durationSec - 0.6));
       voiceGain.gain.linearRampToValueAtTime(0.0001, durationSec);
     }
 
@@ -103,11 +105,28 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
   if (decodedMusic && musicBaseGain > 0) {
     const musicSource = offline.createBufferSource();
     musicSource.buffer = decodedMusic;
-    musicSource.loop = decodedMusic.duration < durationSec;
+
+    // Non-destructive trim start/end (never alters user's original uploaded file)
+    const trimStart = Math.max(0, Math.min(decodedMusic.duration - 0.5, project.music.trimStartSec ?? 0));
+    const rawTrimEnd =
+      project.music.trimEndSec && project.music.trimEndSec > trimStart + 0.5
+        ? Math.min(decodedMusic.duration, project.music.trimEndSec)
+        : decodedMusic.duration;
+    const trimmedLen = Math.max(0.5, rawTrimEnd - trimStart);
+
+    const shouldLoop = project.music.loop !== false && trimmedLen < durationSec;
+    musicSource.loop = shouldLoop;
+    if (shouldLoop) {
+      musicSource.loopStart = trimStart;
+      musicSource.loopEnd = rawTrimEnd;
+    }
+
+    const fadeIn = Math.max(0.1, Math.min(4, project.music.fadeInSec ?? 0.65));
+    const fadeOut = Math.max(0.2, Math.min(4.5, project.music.fadeOutSec ?? 1.2));
 
     const musicGain = offline.createGain();
     musicGain.gain.setValueAtTime(0.0001, 0);
-    musicGain.gain.linearRampToValueAtTime(musicBaseGain, 0.55);
+    musicGain.gain.linearRampToValueAtTime(musicBaseGain, Math.min(durationSec * 0.4, fadeIn));
 
     if (decodedVoice && voiceGainMultiplier > 0 && project.music.autoDuckWhenVoicePlays) {
       const voiceChannel = decodedVoice.getChannelData(0);
@@ -124,7 +143,7 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
         }
         const rms = Math.sqrt(sumSq / Math.max(1, endIdx - sampleIdx));
         const timelineTime = voiceStartOffset + sampleIdx / voiceSr / voiceSpeed;
-        if (timelineTime >= durationSec - 1.1 || timelineTime < 0.6) continue;
+        if (timelineTime >= durationSec - fadeOut || timelineTime < fadeIn) continue;
 
         const isSpeaking = rms > 0.015;
         const target = isSpeaking ? duckedGain : musicBaseGain;
@@ -132,11 +151,15 @@ export async function mixProjectMasterAudio(project: ReelProject): Promise<Mixed
       }
     }
 
-    musicGain.gain.setTargetAtTime(0.0001, Math.max(0.8, durationSec - 1.2), 0.35);
+    musicGain.gain.setTargetAtTime(0.0001, Math.max(fadeIn, durationSec - fadeOut), Math.max(0.15, fadeOut * 0.35));
 
     musicSource.connect(musicGain);
     musicGain.connect(offline.destination);
-    musicSource.start(0);
+    if (shouldLoop) {
+      musicSource.start(0, trimStart);
+    } else {
+      musicSource.start(0, trimStart, Math.min(trimmedLen, durationSec));
+    }
   }
 
   const audioBuffer = await offline.startRendering();

@@ -34,9 +34,10 @@ function DownloadCard({
       .replace(/[^a-z0-9\u0900-\u097f]+/gi, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 48);
+    const ext = item.format === 'webm' || item.encoderUsed === 'mediarecorder-webm' ? 'webm' : 'mp4';
     const a = document.createElement('a');
     a.href = videoUrl;
-    a.download = `${safeName || 'reelsuno-reel'}-${item.resolution}.mp4`;
+    a.download = `${safeName || 'reelsuno-reel'}-${item.resolution}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -86,7 +87,11 @@ function DownloadCard({
           </div>
           <div className="text-[11px] text-zinc-500 mt-1 flex items-center justify-between gap-2">
             <span>
-              {item.encoderUsed === 'webcodecs-h264-aac' ? 'H.264 / AAC' : 'FFmpeg WASM MP4'}
+              {item.encoderUsed === 'webcodecs-h264-aac'
+                ? 'H.264 / AAC MP4'
+                : item.encoderUsed === 'mediarecorder-webm'
+                  ? 'MediaRecorder WebM'
+                  : 'FFmpeg WASM MP4'}
             </span>
             <span className="truncate">{createdLabel}</span>
           </div>
@@ -99,7 +104,7 @@ function DownloadCard({
             className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-xs font-semibold text-white transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download MP4</span>
+            <span>Download {item.format === 'webm' || item.encoderUsed === 'mediarecorder-webm' ? 'WebM' : 'MP4'}</span>
           </button>
           <button
             type="button"
