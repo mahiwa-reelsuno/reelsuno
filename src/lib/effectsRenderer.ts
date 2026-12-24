@@ -57,7 +57,37 @@ export function renderEmotionLightingOverlay(
     grad.addColorStop(1, `rgba(4, 2, 4, ${0.74 * intensity01})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
-  } else if (emotion === 'memories') {
+  } else if (emotion === 'anger') {
+    const grad = ctx.createRadialGradient(
+      canvasW * 0.5, canvasH * 0.6, canvasW * 0.08,
+      canvasW * 0.5, canvasH * 0.5, canvasH * 0.78
+    );
+    grad.addColorStop(0, `rgba(239, 68, 68, ${0.32 * alphaScale})`);
+    grad.addColorStop(0.5, `rgba(249, 115, 22, ${0.16 * alphaScale})`);
+    grad.addColorStop(1, `rgba(12, 2, 2, ${0.72 * intensity01})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (emotion === 'hope') {
+    const grad = ctx.createRadialGradient(
+      canvasW * 0.5, canvasH * 0.22, canvasW * 0.06,
+      canvasW * 0.5, canvasH * 0.44, canvasH * 0.82
+    );
+    grad.addColorStop(0, `rgba(253, 230, 138, ${0.32 * alphaScale})`);
+    grad.addColorStop(0.48, `rgba(245, 158, 11, ${0.16 * alphaScale})`);
+    grad.addColorStop(1, `rgba(16, 11, 7, ${0.44 * intensity01})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (emotion === 'peace') {
+    const grad = ctx.createRadialGradient(
+      canvasW * 0.5, canvasH * 0.34, canvasW * 0.08,
+      canvasW * 0.5, canvasH * 0.5, canvasH * 0.82
+    );
+    grad.addColorStop(0, `rgba(45, 212, 191, ${0.22 * alphaScale})`);
+    grad.addColorStop(0.55, `rgba(147, 197, 253, ${0.12 * alphaScale})`);
+    grad.addColorStop(1, `rgba(5, 14, 16, ${0.48 * intensity01})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (emotion === 'nostalgia' || emotion === 'memories') {
     const grad = ctx.createRadialGradient(
       canvasW * 0.5, canvasH * 0.38, canvasW * 0.08,
       canvasW * 0.5, canvasH * 0.48, canvasH * 0.8
@@ -67,7 +97,7 @@ export function renderEmotionLightingOverlay(
     grad.addColorStop(1, `rgba(16, 10, 18, ${0.62 * intensity01})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
-  } else if (emotion === 'motivational') {
+  } else if (emotion === 'motivation' || emotion === 'motivational') {
     const grad = ctx.createRadialGradient(
       canvasW * 0.5, canvasH * 0.18, canvasW * 0.05,
       canvasW * 0.5, canvasH * 0.35, canvasH * 0.85
@@ -81,10 +111,10 @@ export function renderEmotionLightingOverlay(
     const grad = ctx.createLinearGradient(0, 0, canvasW, canvasH);
     grad.addColorStop(0, `rgba(225, 29, 72, ${0.26 * alphaScale})`);
     grad.addColorStop(0.5, `rgba(9, 9, 11, ${0.25 * intensity01})`);
-    grad.addColorStop(1, `rgba(127, 29, 29, ${0.32 * alphaScale})`);
+    grad.addColorStop(1, `rgba(245, 158, 11, ${0.24 * alphaScale})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
-  } else if (emotion === 'devotional') {
+  } else if (emotion === 'spiritual' || emotion === 'devotional') {
     const grad = ctx.createRadialGradient(
       canvasW * 0.5, canvasH * 0.32, canvasW * 0.06,
       canvasW * 0.5, canvasH * 0.45, canvasH * 0.72
@@ -92,6 +122,16 @@ export function renderEmotionLightingOverlay(
     grad.addColorStop(0, `rgba(254, 240, 138, ${0.34 * alphaScale})`);
     grad.addColorStop(0.5, `rgba(217, 119, 6, ${0.22 * alphaScale})`);
     grad.addColorStop(1, `rgba(20, 8, 2, ${0.46 * intensity01})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
+  } else if (emotion === 'mixed') {
+    const grad = ctx.createRadialGradient(
+      canvasW * 0.5, canvasH * 0.4, canvasW * 0.08,
+      canvasW * 0.5, canvasH * 0.5, canvasH * 0.8
+    );
+    grad.addColorStop(0, `rgba(245, 158, 11, ${0.22 * alphaScale})`);
+    grad.addColorStop(0.6, `rgba(28, 22, 20, ${0.20 * intensity01})`);
+    grad.addColorStop(1, `rgba(10, 9, 12, ${0.54 * intensity01})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
   } else if (emotion === 'friendship') {
@@ -136,6 +176,89 @@ export function renderEmotionLightingOverlay(
     ctx.fillStyle = customLightingColor;
     ctx.globalAlpha = 0.55 * intensity01;
     ctx.fillRect(0, 0, canvasW, canvasH);
+  }
+
+  ctx.restore();
+}
+
+export function renderMovingLightSweep(
+  ctx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  timeSec: number,
+  intensity01: number,
+  tintRgb = '253, 224, 71'
+): void {
+  if (intensity01 <= 0.02) return;
+  const s = canvasW / 1080;
+  ctx.save();
+  const cycle = (timeSec * 0.28) % 1.8;
+  const sweepX = -canvasW * 0.35 + cycle * canvasW * 1.15;
+  const grad = ctx.createLinearGradient(sweepX - 180 * s, 0, sweepX + 180 * s, canvasH * 0.85);
+  grad.addColorStop(0, `rgba(${tintRgb}, 0)`);
+  grad.addColorStop(0.5, `rgba(${tintRgb}, ${0.16 * intensity01})`);
+  grad.addColorStop(1, `rgba(${tintRgb}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvasW, canvasH);
+  ctx.restore();
+}
+
+export function renderLightRaysAndFlare(
+  ctx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  timeSec: number,
+  intensity01: number,
+  includeRays = true,
+  includeFlare = true
+): void {
+  if (intensity01 <= 0.02) return;
+  const s = canvasW / 1080;
+  ctx.save();
+
+  if (includeRays) {
+    const originX = canvasW * (0.24 + Math.sin(timeSec * 0.18) * 0.12);
+    const originY = canvasH * 0.06;
+    for (let i = 0; i < 6; i++) {
+      const angle = 0.38 + i * 0.16 + Math.sin(timeSec * 0.25 + i) * 0.04;
+      ctx.save();
+      ctx.translate(originX, originY);
+      ctx.rotate(angle);
+      const grad = ctx.createLinearGradient(0, 0, 0, canvasH * 1.1);
+      grad.addColorStop(0, `rgba(254, 240, 138, ${0.17 * intensity01})`);
+      grad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-18 * s, 0);
+      ctx.lineTo(18 * s, 0);
+      ctx.lineTo(120 * s, canvasH * 1.1);
+      ctx.lineTo(-120 * s, canvasH * 1.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  if (includeFlare) {
+    const fx = canvasW * (0.5 + Math.cos(timeSec * 0.24) * 0.24);
+    const fy = canvasH * 0.22;
+    const flareR = (220 + Math.sin(timeSec * 1.3) * 30) * s;
+    const flareGrad = ctx.createRadialGradient(fx, fy, 4 * s, fx, fy, flareR);
+    flareGrad.addColorStop(0, `rgba(255, 251, 235, ${0.42 * intensity01})`);
+    flareGrad.addColorStop(0.28, `rgba(251, 191, 36, ${0.18 * intensity01})`);
+    flareGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = flareGrad;
+    ctx.beginPath();
+    ctx.arc(fx, fy, flareR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle anamorphic streak
+    const streakGrad = ctx.createLinearGradient(fx - 340 * s, fy, fx + 340 * s, fy);
+    streakGrad.addColorStop(0, 'rgba(253, 224, 71, 0)');
+    streakGrad.addColorStop(0.5, `rgba(253, 224, 71, ${0.24 * intensity01})`);
+    streakGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = streakGrad;
+    ctx.fillRect(fx - 340 * s, fy - 4 * s, 680 * s, 8 * s);
   }
 
   ctx.restore();
@@ -188,7 +311,7 @@ export function renderParticleEffects(
         const speed = 38 + seededRand(seed) * 48;
         const x = ((seededRand(seed * 2.3) * canvasW) + Math.sin(timeSec * 1.2 + seed) * 32 * s + canvasW) % canvasW;
         const y = canvasH - (((seededRand(seed * 5.7) * canvasH) + timeSec * speed * s) % (canvasH + 80));
-        const size = (14 + seededRand(seed * 9.1) * 18) * s * (1 + beatStrength * 0.2);
+        const size = (14 + seededRand(seed * 9.1) * 18) * s * (1 + beatStrength * 0.14);
 
         ctx.fillStyle = i % 2 === 0
           ? `rgba(244, 114, 182, ${0.52 * intensity01})`
@@ -215,7 +338,6 @@ export function renderParticleEffects(
       }
       ctx.stroke();
 
-      // Subtle drifting mist at bottom
       const mistGrad = ctx.createLinearGradient(0, canvasH * 0.65, 0, canvasH);
       mistGrad.addColorStop(0, 'rgba(148, 163, 184, 0)');
       mistGrad.addColorStop(1, `rgba(148, 163, 184, ${0.22 * intensity01})`);
@@ -243,8 +365,35 @@ export function renderParticleEffects(
       break;
     }
 
+    case 'dust': {
+      // Soft atmospheric smoke clouds + glowing floating dust motes
+      for (let i = 0; i < 5; i++) {
+        const seed = i + 260;
+        const x = seededRand(seed * 2.1) * canvasW + Math.sin(timeSec * 0.35 + seed) * 90 * s;
+        const y = canvasH * (0.2 + seededRand(seed * 4.3) * 0.65);
+        const r = (200 + seededRand(seed * 5.2) * 180) * s;
+        const haze = ctx.createRadialGradient(x, y, 0, x, y, r);
+        haze.addColorStop(0, `rgba(217, 179, 130, ${0.11 * intensity01})`);
+        haze.addColorStop(1, 'rgba(217, 179, 130, 0)');
+        ctx.fillStyle = haze;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      const motes = Math.round(28 + 32 * intensity01);
+      for (let i = 0; i < motes; i++) {
+        const seed = i + 275;
+        const x = (seededRand(seed * 3.1) * canvasW + Math.sin(timeSec * 0.65 + seed) * 48 * s + canvasW) % canvasW;
+        const y = (seededRand(seed * 5.7) * canvasH - timeSec * (18 + seededRand(seed) * 26) * s + canvasH) % canvasH;
+        const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(timeSec * 1.4 + seed));
+        const r = (1.6 + seededRand(seed * 8.1) * 3.4) * s;
+        ctx.fillStyle = `rgba(254, 243, 199, ${0.55 * twinkle * intensity01})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
     case 'broken-glass': {
-      // Subtle shattered hairline cracks radiating from upper-center + slow shards
       ctx.save();
       ctx.strokeStyle = `rgba(255, 255, 255, ${0.26 * intensity01})`;
       ctx.lineWidth = Math.max(1, 2 * s);
@@ -292,6 +441,25 @@ export function renderParticleEffects(
       break;
     }
 
+    case 'lens-flare': {
+      renderLightRaysAndFlare(ctx, canvasW, canvasH, timeSec, intensity01, true, true);
+      const count = Math.round(10 + 12 * intensity01);
+      for (let i = 0; i < count; i++) {
+        const seed = i + 380;
+        const x = (seededRand(seed * 2.4) * canvasW + Math.sin(timeSec * 0.4 + seed) * 45 * s + canvasW) % canvasW;
+        const y = (seededRand(seed * 5.1) * canvasH + Math.cos(timeSec * 0.35 + seed) * 35 * s + canvasH) % canvasH;
+        const r = (18 + seededRand(seed * 3.9) * 36) * s;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+        grad.addColorStop(0, `rgba(255, 251, 235, ${0.34 * intensity01})`);
+        grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
     case 'rays': {
       ctx.save();
       ctx.translate(canvasW * 0.5, canvasH * 0.08);
@@ -316,13 +484,12 @@ export function renderParticleEffects(
       }
       ctx.restore();
 
-      // Add rising golden energy sparks
       const sparks = Math.round(16 + 22 * intensity01);
       for (let i = 0; i < sparks; i++) {
         const seed = i + 401;
         const x = seededRand(seed * 2.9) * canvasW;
         const y = canvasH - (((seededRand(seed * 6.3) * canvasH) + timeSec * (55 + seededRand(seed) * 75) * s) % canvasH);
-        const r = (2 + seededRand(seed * 4.4) * 5) * s * (1 + beatStrength * 0.35);
+        const r = (2 + seededRand(seed * 4.4) * 5) * s * (1 + beatStrength * 0.25);
         ctx.fillStyle = `rgba(253, 224, 71, ${0.65 * intensity01})`;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -332,7 +499,6 @@ export function renderParticleEffects(
     }
 
     case 'smoke': {
-      // Dark rising smoke + bright crimson/orange sparks
       for (let i = 0; i < 8; i++) {
         const seed = i + 501;
         const x = seededRand(seed * 2.1) * canvasW + Math.sin(timeSec * 0.5 + seed) * 70 * s;
@@ -349,7 +515,7 @@ export function renderParticleEffects(
         const seed = i + 530;
         const x = ((seededRand(seed * 4.2) * canvasW) + Math.sin(timeSec * 2 + seed) * 28 * s + canvasW) % canvasW;
         const y = canvasH - (((seededRand(seed * 7.8) * canvasH) + timeSec * (95 + seededRand(seed) * 110) * s) % canvasH);
-        const r = (2 + seededRand(seed * 3.1) * 4.5) * s * (1 + beatStrength * 0.4);
+        const r = (2 + seededRand(seed * 3.1) * 4.5) * s * (1 + beatStrength * 0.28);
         ctx.fillStyle = i % 2 === 0
           ? `rgba(251, 113, 133, ${0.78 * intensity01})`
           : `rgba(253, 186, 116, ${0.72 * intensity01})`;
@@ -368,7 +534,7 @@ export function renderParticleEffects(
         const speed = particleType === 'embers' ? 40 + seededRand(seed) * 55 : 65 + seededRand(seed) * 80;
         const x = ((seededRand(seed * 3.3) * canvasW) + Math.sin(timeSec * 1.1 + seed) * 38 * s + canvasW) % canvasW;
         const y = canvasH - (((seededRand(seed * 5.9) * canvasH) + timeSec * speed * s) % canvasH);
-        const r = (2 + seededRand(seed * 6.7) * 5.5) * s * (1 + beatStrength * 0.3);
+        const r = (2 + seededRand(seed * 6.7) * 5.5) * s * (1 + beatStrength * 0.25);
         ctx.fillStyle = particleType === 'embers'
           ? `rgba(249, 115, 22, ${0.65 * intensity01})`
           : `rgba(253, 224, 71, ${0.68 * intensity01})`;

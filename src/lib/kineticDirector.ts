@@ -31,9 +31,10 @@ export const KINETIC_MOTION_OPTIONS: Array<{
   { id: 'slide-right', label: 'Slide Right', desc: 'Enters gracefully from the left edge.' },
   { id: 'sway', label: 'Gentle Sway', desc: 'Subtle pendulum drift for romantic or nature lines.' },
   { id: 'type-reveal', label: 'Ink Wipe', desc: 'Left-to-right mask wipe preserving Hindi matras.' },
+  { id: 'letter-reveal', label: 'Letter-by-Letter (Matra Safe)', desc: 'Grapheme-cluster reveal that keeps Hindi matras intact.' },
   { id: 'blur-focus', label: 'Blur Focus', desc: 'Pulls smoothly from soft blur into sharp clarity.' },
   { id: 'vanish', label: 'Whisper Vanish', desc: 'Barely-there appearance that lingers briefly.' },
-  { id: 'beat-pulse', label: 'Beat Pulse', desc: 'Syncs a restrained scale breath to detected beats.' },
+  { id: 'beat-pulse', label: 'Beat Pulse', desc: 'Syncs a restrained scale breath to strong detected beats.' },
   { id: 'still', label: 'Still Hold', desc: 'Intentional stillness so surrounding motion breathes.' },
 ];
 
@@ -56,7 +57,6 @@ export const KINETIC_PATH_OPTIONS: Array<{ id: KineticMotionPath; label: string 
   { id: 'spiral-soft', label: 'Soft Spiral' },
 ];
 
-// Function words (Hindi, Hinglish, English) that should breathe quietly instead of jumping
 const WHISPER_STOP_WORDS = new Set([
   'वो', 'वह', 'यह', 'ये', 'जो', 'जिसे', 'जिन्हें', 'जिसने', 'जिसकी', 'जिसके',
   'है', 'हैं', 'था', 'थे', 'थी', 'हो', 'होगा', 'होगी', 'होंगे', 'हुआ', 'हुई',
@@ -67,7 +67,6 @@ const WHISPER_STOP_WORDS = new Set([
   'a', 'an', 'the', 'is', 'are', 'was', 'of', 'in', 'to', 'for', 'with', 'and', 'or', 'that', 'this',
 ]);
 
-// High-impact word emotion lexicon (preserves exact Devanagari tokens; matching strips punctuation only)
 const WORD_LEXICON: Array<{
   emotion: ReelEmotion;
   words: string[];
@@ -81,6 +80,13 @@ const WORD_LEXICON: Array<{
     motion: 'break',
     exit: 'shatter',
     path: 'arc-down',
+  },
+  {
+    emotion: 'anger',
+    words: ['आग', 'ग़ुस्सा', 'गुस्सा', 'नफ़रत', 'ज्वाला', 'बदला', 'शोलों', 'चिंगारी', 'क्रोध', 'जला', 'anger', 'rage', 'fury', 'burn', 'aag', 'nafrat', 'gussa', 'badla'],
+    motion: 'zoom-in',
+    exit: 'shatter',
+    path: 'linear',
   },
   {
     emotion: 'sad',
@@ -97,14 +103,28 @@ const WORD_LEXICON: Array<{
     path: 'arc-up',
   },
   {
-    emotion: 'memories',
+    emotion: 'hope',
+    words: ['उम्मीद', 'आस', 'आशा', 'किरण', 'सवेरा', 'रोशनी', 'उजाला', 'भरोसा', 'umeed', 'ummeed', 'aas', 'kiran', 'savera', 'roshni', 'hope', 'light', 'dawn'],
+    motion: 'letter-reveal',
+    exit: 'float-up',
+    path: 'arc-up',
+  },
+  {
+    emotion: 'peace',
+    words: ['सुकून', 'शांति', 'शांत', 'चैन', 'ठहराव', 'किनारा', 'नींद', 'sukoon', 'shanti', 'shaant', 'peace', 'calm', 'serene'],
+    motion: 'float',
+    exit: 'fade',
+    path: 'wave',
+  },
+  {
+    emotion: 'nostalgia',
     words: ['याद', 'यादें', 'लम्हा', 'लम्हे', 'पुरानी', 'पन्ने', 'डायरी', 'चिट्ठी', 'तस्वीर', 'बचपन', 'गुज़रा', 'बीता', 'कल', 'yaad', 'yaadein', 'lamhe', 'lamha', 'purani', 'panne', 'diary', 'chitthi', 'tasveer', 'memory', 'memories'],
     motion: 'blur-focus',
     exit: 'drift-out',
     path: 'wave',
   },
   {
-    emotion: 'motivational',
+    emotion: 'motivation',
     words: ['मंज़िल', 'उड़ान', 'हौसला', 'मेहनत', 'जीत', 'सपना', 'सपने', 'कोशिश', 'ज़िद', 'हिम्मत', 'जुनून', 'रोशनी', 'सुबह', 'तक़दीर', 'manzil', 'udaan', 'hausla', 'mehnat', 'jeet', 'sapne', 'junoon', 'himmat', 'rise', 'win', 'dream'],
     motion: 'zoom-in',
     exit: 'float-up',
@@ -112,10 +132,17 @@ const WORD_LEXICON: Array<{
   },
   {
     emotion: 'attitude',
-    words: ['शेर', 'राजा', 'नाम', 'पहचान', 'अंदाज़', 'उसूल', 'ग़ुरूर', 'तेवर', 'शोर', 'आग', 'दम', 'औकात', 'sher', 'raja', 'naam', 'pehchan', 'usool', 'tevar', 'attitude', 'king', 'boss', 'fire', 'swag'],
+    words: ['शेर', 'राजा', 'नाम', 'पहचान', 'अंदाज़', 'उसूल', 'ग़ुरूर', 'तेवर', 'शोर', 'दम', 'औकात', 'बादशाह', 'sher', 'raja', 'naam', 'pehchan', 'usool', 'tevar', 'attitude', 'king', 'boss', 'swag'],
     motion: 'beat-pulse',
     exit: 'shrink',
     path: 'linear',
+  },
+  {
+    emotion: 'spiritual',
+    words: ['रूह', 'दीप', 'प्रार्थना', 'ईश्वर', 'रब', 'ख़ुदा', 'भगवान', 'मंदिर', 'भक्ति', 'श्रद्धा', 'आत्मा', 'duaa', 'rab', 'khuda', 'bhagwan', 'bhakti', 'soul', 'rooh'],
+    motion: 'float',
+    exit: 'float-up',
+    path: 'arc-up',
   },
   {
     emotion: 'nature',
@@ -130,13 +157,6 @@ const WORD_LEXICON: Array<{
     motion: 'blur-focus',
     exit: 'blur-out',
     path: 'spiral-soft',
-  },
-  {
-    emotion: 'devotional',
-    words: ['दीप', 'प्रार्थना', 'ईश्वर', 'रब', 'ख़ुदा', 'भगवान', 'मंदिर', 'भक्ति', 'सुकून', 'श्रद्धा', 'duaa', 'rab', 'khuda', 'bhagwan', 'bhakti', 'peace', 'soul'],
-    motion: 'float',
-    exit: 'float-up',
-    path: 'arc-up',
   },
   {
     emotion: 'friendship',
@@ -154,7 +174,7 @@ const WORD_LEXICON: Array<{
   },
   {
     emotion: 'funny',
-    words: ['हँसी', 'मज़ाक', 'पागल', 'चाय', 'दोस्ती', 'बिल', 'सोना', 'मूड', 'funny', 'chai', 'laugh', 'mood', 'joke'],
+    words: ['हँसी', 'मज़ाक', 'पागल', 'चाय', 'बिल', 'सोना', 'मूड', 'funny', 'chai', 'laugh', 'mood', 'joke'],
     motion: 'slide-right',
     exit: 'drift-out',
     path: 'wave',
@@ -191,7 +211,6 @@ function getEnergyAt(analysis: AudioAnalysisResult | undefined, timeSec: number)
   return analysis.energyEnvelope[idx];
 }
 
-// Guaranteed varied line choreography palettes so consecutive lines never repeat the exact same style
 const LINE_CHOREOGRAPHY_VARIANTS: Array<{
   primaryMotion: KineticMotionType;
   supportMotion: KineticMotionType;
@@ -205,7 +224,7 @@ const LINE_CHOREOGRAPHY_VARIANTS: Array<{
 }> = [
   { primaryMotion: 'flowing-drift', supportMotion: 'soft-reveal', exitType: 'fade', motionPath: 'arc-up', zoomFrom: 1.0, zoomTo: 1.08, panX: -12, panY: 0, transition: 'crossfade' },
   { primaryMotion: 'blur-focus', supportMotion: 'fade', exitType: 'float-up', motionPath: 'wave', zoomFrom: 1.09, zoomTo: 1.0, panX: 14, panY: -8, transition: 'zoom-dissolve' },
-  { primaryMotion: 'slide-up', supportMotion: 'type-reveal', exitType: 'drift-out', motionPath: 'linear', zoomFrom: 1.0, zoomTo: 1.05, panX: 0, panY: -12, transition: 'slide-up' },
+  { primaryMotion: 'letter-reveal', supportMotion: 'type-reveal', exitType: 'drift-out', motionPath: 'linear', zoomFrom: 1.0, zoomTo: 1.05, panX: 0, panY: -12, transition: 'slide-up' },
   { primaryMotion: 'float', supportMotion: 'still', exitType: 'blur-out', motionPath: 'spiral-soft', zoomFrom: 1.06, zoomTo: 1.12, panX: -16, panY: 6, transition: 'crossfade' },
   { primaryMotion: 'zoom-in', supportMotion: 'soft-reveal', exitType: 'sink', motionPath: 'arc-down', zoomFrom: 1.0, zoomTo: 1.1, panX: 10, panY: 8, transition: 'soft-flash' },
 ];
@@ -217,6 +236,7 @@ export function buildKineticTypographyPlan(params: {
   audioAnalysis?: AudioAnalysisResult;
   speechSegments?: SpeechSegment[];
   speakingWpm?: number;
+  voiceStartOffsetSec?: number;
 }): LineKineticPlan[] {
   const lines = splitShayariLines(params.shayariText);
   if (lines.length === 0) return [];
@@ -224,17 +244,24 @@ export function buildKineticTypographyPlan(params: {
   const audio = params.audioAnalysis;
   const beats = audio?.beatTimes || [];
   const totalDur = params.durationSec;
+  const voiceOffset = Math.max(0, params.voiceStartOffsetSec || 0);
 
-  // Compute line spans using uploaded voice segments if available, otherwise evenly with musical pause awareness
-  const spans: Array<{ start: number; end: number }> = [];
+  // Compute line spans: when voice segments exist, text NEVER starts before spoken segment!
+  const spans: Array<{ start: number; end: number; segment?: SpeechSegment }> = [];
   if (params.speechSegments && params.speechSegments.length >= lines.length) {
     for (let i = 0; i < lines.length; i++) {
       const seg = params.speechSegments[i];
-      const start = Math.max(0.25, Math.min(totalDur - 1.5, Number(seg.startSec.toFixed(2))));
+      const spokenStart = Math.max(0.15, Number((voiceOffset + seg.startSec).toFixed(2)));
+      const start = Math.min(totalDur - 1.2, spokenStart);
       const nextSegStart =
-        i < lines.length - 1 ? params.speechSegments[i + 1].startSec - 0.12 : totalDur - 0.35;
-      const end = Math.max(start + 1.2, Math.min(totalDur - 0.25, Math.max(seg.endSec + 0.35, nextSegStart)));
-      spans.push({ start, end: Number(end.toFixed(2)) });
+        i < lines.length - 1
+          ? voiceOffset + params.speechSegments[i + 1].startSec - 0.1
+          : totalDur - 0.25;
+      const end = Math.max(
+        start + 1.05,
+        Math.min(totalDur - 0.18, Math.max(voiceOffset + seg.endSec + 0.3, nextSegStart))
+      );
+      spans.push({ start, end: Number(end.toFixed(2)), segment: seg });
     }
   } else {
     const usableStart = audio && audio.pauses.length > 0 && audio.pauses[0].startSec < 0.8 ? audio.pauses[0].endSec : 0.45;
@@ -243,8 +270,7 @@ export function buildKineticTypographyPlan(params: {
 
     for (let i = 0; i < lines.length; i++) {
       let start = usableStart + i * perLine;
-      let end = start + perLine - 0.22;
-      // Gently snap line entrance to an actual musical beat if within 0.28s
+      const end = start + perLine - 0.22;
       const snappedBeat = nearestBeat(beats, start, 0.28);
       if (snappedBeat !== null && snappedBeat >= 0.2 && snappedBeat < end - 1.2) {
         start = snappedBeat;
@@ -263,7 +289,6 @@ export function buildKineticTypographyPlan(params: {
     const lineEmotion: ReelEmotion = detectedLine.emotion;
     const preset = EMOTION_PRESETS[lineEmotion] || EMOTION_PRESETS.romantic;
 
-    // Pick a choreography variant different from previous line
     let variantIdx = (lineIdx + lineText.length) % LINE_CHOREOGRAPHY_VARIANTS.length;
     if (variantIdx === prevVariantIndex) {
       variantIdx = (variantIdx + 1) % LINE_CHOREOGRAPHY_VARIANTS.length;
@@ -272,20 +297,28 @@ export function buildKineticTypographyPlan(params: {
     const variant = LINE_CHOREOGRAPHY_VARIANTS[variantIdx];
 
     const span = spans[lineIdx];
-    const lineEnergy = getEnergyAt(audio, (span.start + span.end) / 2);
-    const isCalmPassage = lineEnergy < 0.36;
-    const isPowerfulBeat = lineEnergy > 0.62;
+    const speechEnergy = span.segment ? Math.min(1, span.segment.avgEnergy * 2.2) : null;
+    const musicEnergy = getEnergyAt(audio, (span.start + span.end) / 2);
+    const combinedEnergy = speechEnergy !== null ? speechEnergy * 0.6 + musicEnergy * 0.4 : musicEnergy;
 
-    // Emotional visual silence before important / calm lines
-    const visualSilenceBefore = isCalmPassage ? 0.32 : lineIdx === 0 ? 0.22 : 0.14;
-    const visualSilenceAfter = isCalmPassage ? 0.38 : 0.18;
+    const isCalmPassage = combinedEnergy < 0.36 || span.segment?.toneLabel === 'soft-calm';
+    const isPowerfulBeat = combinedEnergy > 0.62 || span.segment?.toneLabel === 'intense-passionate';
+
+    // When synced to voice, keep visualSilenceBefore tiny (0.04s) so words appear right as the voice starts
+    const visualSilenceBefore = span.segment
+      ? 0.04
+      : isCalmPassage
+        ? 0.30
+        : lineIdx === 0
+          ? 0.20
+          : 0.14;
+    const visualSilenceAfter = isCalmPassage ? 0.34 : 0.18;
 
     const rawWords = lineText.split(/\s+/).filter(Boolean);
     const activeStart = Math.min(span.end - 0.8, span.start + visualSilenceBefore);
     const activeEnd = Math.max(activeStart + 0.9, span.end - visualSilenceAfter);
     const activeSpan = activeEnd - activeStart;
 
-    // Adjust entrance tempo based on uploaded voice WPM or music energy
     const tempoFactor = params.speakingWpm
       ? Math.max(0.75, Math.min(1.3, params.speakingWpm / 115))
       : isPowerfulBeat
@@ -294,7 +327,6 @@ export function buildKineticTypographyPlan(params: {
           ? 0.82
           : 1.0;
 
-    // Build word-level acting plan preserving full Devanagari words verbatim
     const words: WordKineticPlan[] = [];
     let anchorCount = 0;
 
@@ -356,7 +388,6 @@ export function buildKineticTypographyPlan(params: {
         }
       } else if (isWhisper) {
         importance = 'whisper';
-        // Alternate calm reveal and intentional stillness so not every word moves
         if (wIdx > 0 && wIdx < rawWords.length - 1 && wIdx % 2 === 1) {
           motionType = 'still';
           stillHold = true;
@@ -386,28 +417,27 @@ export function buildKineticTypographyPlan(params: {
         motionType = isPowerfulBeat ? 'slide-up' : variant.supportMotion;
         if (motionType === 'blur-focus') blurFromPx = 6;
         roleReason = isPowerfulBeat
-          ? 'Aligned to stronger music section with crisp entrance.'
+          ? 'Aligned to stronger vocal/music intensity with crisp entrance.'
           : 'Smooth supporting reveal matching line flow.';
         opacityPeak = 0.95;
       }
 
-      // Calculate exact per-word timing, gently snapping anchor words to musical beats when nearby
       const rawWordStart = activeStart + wIdx * (perWordSlot * 0.72);
       const beatSnap =
-        importance === 'anchor' || importance === 'lead'
+        !span.segment && (importance === 'anchor' || importance === 'lead')
           ? nearestBeat(beats, rawWordStart, 0.24)
           : null;
       const wordStart = Number(
-        Math.max(activeStart, Math.min(activeEnd - 0.5, beatSnap ?? rawWordStart)).toFixed(2)
+        Math.max(activeStart, Math.min(activeEnd - 0.45, beatSnap ?? rawWordStart)).toFixed(2)
       );
       const pauseAfter = importance === 'anchor' || /[।,;:—]/.test(rawWord) ? 0.22 : 0.06;
       const baseAnimDur =
         motionType === 'still'
           ? 0.25
           : importance === 'anchor'
-            ? 0.82 / tempoFactor
-            : 0.56 / tempoFactor;
-      const animDuration = Number(Math.max(0.22, Math.min(1.3, baseAnimDur)).toFixed(2));
+            ? 0.78 / tempoFactor
+            : 0.52 / tempoFactor;
+      const animDuration = Number(Math.max(0.22, Math.min(1.25, baseAnimDur)).toFixed(2));
 
       words.push({
         id: `w-${lineIdx + 1}-${wIdx + 1}`,
@@ -446,13 +476,17 @@ export function buildKineticTypographyPlan(params: {
       });
     });
 
+    const voiceMoodNote = span.segment
+      ? `Voice tone: ${span.segment.toneLabel?.replace('-', ' ') || 'warm'} — line timed strictly after speech (${span.start}s).`
+      : '';
+
     const moodHint = audio
       ? isPowerfulBeat
         ? 'High-energy section — stronger camera zoom & crisp motion.'
         : isCalmPassage
           ? 'Soft/pause passage — slower acting & extra visual breathing space.'
           : 'Balanced musical flow — graceful word staggering.'
-      : 'No song analyzed yet — timed gracefully across the selected reel duration.';
+      : 'Timed gracefully across your selected reel duration.';
 
     return {
       id: `kline-${lineIdx + 1}`,
@@ -473,8 +507,8 @@ export function buildKineticTypographyPlan(params: {
         : isCalmPassage
           ? Math.max(25, preset.effectIntensity - 18)
           : preset.effectIntensity,
-      musicMoodHint: moodHint,
-      reason: `Line ${lineIdx + 1} directed as ${preset.label} (${preset.labelHindi}) with unique "${variant.primaryMotion}" choreography, ${anchorCount} highlighted emotional anchor word(s), and ${visualSilenceBefore}s silence buffer. ${moodHint}`,
+      musicMoodHint: [voiceMoodNote, moodHint].filter(Boolean).join(' '),
+      reason: `Line ${lineIdx + 1} directed as ${preset.label} (${preset.labelHindi}) with unique "${variant.primaryMotion}" choreography, ${anchorCount} highlighted emotional anchor word(s). ${[voiceMoodNote, moodHint].filter(Boolean).join(' ')}`,
       startTime: span.start,
       endTime: span.end,
       words,

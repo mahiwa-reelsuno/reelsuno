@@ -26,6 +26,7 @@ import type {
   ReelProject,
   RenderedDownloadItem,
   SavedAudioItem,
+  SavedMusicTrackItem,
   ServerCapabilityStatus,
   StudioPreferences,
   UserFeedbackItem,
@@ -44,21 +45,26 @@ import {
   deleteProjectLocal,
   deleteRenderedDownload,
   deleteSavedAudioLocal,
+  deleteSavedMusicTrackLocal,
   listFavoriteShayariLocal,
   listFeedbackLocal,
   listProjectsLocal,
   listRenderedDownloads,
   listSavedAudioLocal,
+  listSavedMusicTracksLocal,
   loadAssistantHistoryLocal,
   loadCreativePreferencesLocal,
   loadStudioPreferences,
+  markMusicTrackUsedLocal,
   resetCreativePreferencesLocal,
   saveAssistantHistoryLocal,
   saveAudioLocal,
   saveCreativePreferencesLocal,
   saveFeedbackLocal,
+  saveMusicTrackLocal,
   saveProjectLocal,
   saveStudioPreferences,
+  toggleFavoriteMusicTrackLocal,
 } from './lib/storageDb';
 import {
   deleteFavoriteShayariFromCloud,
@@ -76,8 +82,11 @@ import {
   syncFeedbackToCloud,
   syncProjectToCloudFirestore,
   syncSavedAudioMetadataToCloud,
+  syncSavedMusicMetadataToCloud,
 } from './lib/firebaseOptional';
+import { runCombinedAIDirector } from './lib/combinedDirector';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
+import { FloatingAiAssistantBot } from './components/FloatingAiAssistantBot';
 import { ShayariVisualMakerSection } from './components/sections/ShayariVisualMakerSection';
 import { CreativeAssistantSection } from './components/sections/CreativeAssistantSection';
 import { MusicAudioStudioSection } from './components/sections/MusicAudioStudioSection';
@@ -129,7 +138,10 @@ export default function App() {
   const [projects, setProjects] = useState<ReelProject[]>([]);
   const [downloads, setDownloads] = useState<RenderedDownloadItem[]>([]);
   const [savedAudio, setSavedAudio] = useState<SavedAudioItem[]>([]);
+  const [savedMusicTracks, setSavedMusicTracks] = useState<SavedMusicTrackItem[]>([]);
   const [favorites, setFavorites] = useState<FavoriteShayariItem[]>([]);
+  const [syncReasons, setSyncReasons] = useState<string[]>([]);
+  const [isSyncingDirector, setIsSyncingDirector] = useState(false);
 
   const [creativePrefs, setCreativePrefs] = useState<CreativePreferencesState>(() =>
     createDefaultCreativePreferences()
@@ -187,16 +199,18 @@ export default function App() {
     });
   }, []);
 
-  // Load UID-isolated creative preferences, assistant history, and feedback
+  // Load UID-isolated creative preferences, assistant history, feedback & private music library
   const loadScopedUserData = useCallback(async (uid: string | null) => {
-    const [prefs, hist, fb] = await Promise.all([
+    const [prefs, hist, fb, musicLib] = await Promise.all([
       loadCreativePreferencesLocal(uid),
       loadAssistantHistoryLocal(uid),
       listFeedbackLocal(uid),
+      listSavedMusicTracksLocal(uid).catch(() => []),
     ]);
     setCreativePrefs(prefs);
     setAssistantHistory(hist);
     setFeedbackList(fb);
+    setSavedMusicTracks(musicLib);
 
     if (!uid) {
       setPrefsSyncState('local-only');
@@ -516,6 +530,91 @@ export default function App() {
     [firebaseUser]
   );
 
+  const handleSaveMusicTrack = useCallback(
+    async (track: SavedMusicTrackItem) => {
+      const saved = await saveMusicTrackLocal(track, firebaseUser?.uid);
+      setSavedMusicTracks((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+      if (firebaseUser) {
+        await syncSavedMusicMetadataToCloud(saved).catch(() => undefined);
+      }
+      flashToast(`Saved "${saved.title}" to your private music library.`);
+    },
+    [firebaseUser, flashToast]
+  );
+
+  const handleDeleteMusicTrack = useCallback(
+    async (trackId: string) => {
+      await deleteSavedMusicTrackLocal(trackId);
+      setSavedMusicTracks((prev) => prev.filter((t) => t.id !== trackId));
+      if (firebaseUser) {
+        await deleteSavedAudioFromCloud(`music-${trackId}`.slice(0, 100)).catch(() => undefined);
+      }
+      flashToast('Removed track from saved music library.');
+    },
+    [firebaseUser, flashToast]
+  );
+
+  const handleToggleFavoriteMusic = useCallback(
+    async (track: SavedMusicTrackItem) => {
+      const updated = await toggleFavoriteMusicTrackLocal(track, firebaseUser?.uid);
+      setSavedMusicTracks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    },
+    [firebaseUser?.uid]
+  );
+
+  const handleUseSavedMusicTrack = useCallback(
+    (track: SavedMusicTrackItem) => {
+      markMusicTrackUsedLocal(track, firebaseUser?.uid)
+        .then((updated) => {
+          setSavedMusicTracks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        })
+        .catch(() => undefined);
+      updateProject((prev) => ({
+        ...prev,
+        audioAnalysis: track.audioAnalysis ?? prev.audioAnalysis,
+        music: {
+          ...prev.music,
+          source: 'uploaded',
+          trackId: track.id,
+          title: track.title,
+          category: track.mood,
+          uploadedDataUrl: track.audioDataUrl,
+          trimStartSec: 0,
+          trimEndSec: Number(Math.min(track.durationSec || prev.duration, prev.duration).toFixed(1)),
+          detectedBpm: track.detectedBpm,
+          beatTimes: track.beatTimes,
+          moodEstimate: track.moodEstimate || track.mood,
+          sourceLabel: track.sourceLabel,
+          licenseInfo: track.licenseInfo,
+          attribution: track.attribution,
+        },
+      }));
+      flashToast(`Selected "${track.title}" for your reel.`);
+    },
+    [firebaseUser?.uid, updateProject, flashToast]
+  );
+
+  const handleRunCombinedSync = useCallback(async () => {
+    setIsSyncingDirector(true);
+    try {
+      const result = await runCombinedAIDirector({
+        project,
+        preferences: creativePrefs,
+      });
+      setProject({
+        ...result.updatedProject,
+        isDemo: false,
+        updatedAt: new Date().toISOString(),
+      });
+      setSyncReasons(result.reasons);
+      flashToast(
+        `AI Director synced "${result.templateName}" · ${result.bpm} BPM (${result.beatCount} beats)`
+      );
+    } finally {
+      setIsSyncingDirector(false);
+    }
+  }, [project, creativePrefs, flashToast]);
+
   const handleNavigate = (section: DashboardSection) => {
     if (section === 'downloads' || section === 'audio' || section === 'favorites') {
       setActiveSection('projects');
@@ -778,6 +877,7 @@ export default function App() {
                   onOpenKinetic={() => handleNavigate('kinetic')}
                   onOpenLibrary={() => handleNavigate('library')}
                   onStartPreview={handleStartPreview}
+                  onAutoSyncReel={handleRunCombinedSync}
                 />
               ) : activeSection === 'assistant' ? (
                 <CreativeAssistantSection
@@ -793,7 +893,13 @@ export default function App() {
               ) : activeSection === 'music' ? (
                 <MusicAudioStudioSection
                   project={project}
+                  savedMusicTracks={savedMusicTracks}
                   onUpdateProject={updateProject}
+                  onSaveMusicTrack={handleSaveMusicTrack}
+                  onDeleteMusicTrack={handleDeleteMusicTrack}
+                  onToggleFavoriteMusic={handleToggleFavoriteMusic}
+                  onUseSavedMusicTrack={handleUseSavedMusicTrack}
+                  onAutoSyncBeats={handleRunCombinedSync}
                   onOpenMaker={() => handleNavigate('maker')}
                 />
               ) : activeSection === 'voice' ? (
@@ -801,6 +907,7 @@ export default function App() {
                   project={project}
                   onUpdateProject={updateProject}
                   onSaveAudioItem={handleSaveAudioItem}
+                  onAutoSyncAll={handleRunCombinedSync}
                   onOpenMaker={() => handleNavigate('maker')}
                   onOpenMusic={() => handleNavigate('music')}
                 />
@@ -847,7 +954,7 @@ export default function App() {
                 />
               ) : (
                 <div className="space-y-5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 border-b border-violet-300/12 pb-3">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
                     {(
                       [
                         { id: 'projects', label: `Saved Projects (${projects.length})` },
@@ -862,8 +969,8 @@ export default function App() {
                         onClick={() => setProjectsSubTab(tab.id)}
                         className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
                           projectsSubTab === tab.id
-                            ? 'bg-violet-600/25 border-pink-400 text-white'
-                            : 'bg-[#120d1d] border-violet-300/15 text-zinc-400 hover:text-white'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-[#141418] border-white/10 text-zinc-400 hover:text-white'
                         }`}
                       >
                         <Layers className="w-3.5 h-3.5" />
@@ -1048,6 +1155,20 @@ export default function App() {
           })}
         </nav>
       </div>
+
+      {/* Compact Floating Animated AI Creative Director Bot (bottom-left; never covers #live-reel-preview) */}
+      <FloatingAiAssistantBot
+        project={project}
+        preferences={creativePrefs}
+        history={assistantHistory}
+        syncReasons={syncReasons}
+        isBusy={isSyncingDirector}
+        onUpdateProject={updateProject}
+        onHistoryChange={handleHistoryChange}
+        onApproveProposal={handleApproveProposal}
+        onAutoCreate={handleRunCombinedSync}
+        onSyncMusic={handleRunCombinedSync}
+      />
 
       {/* Transient Toast */}
       {toast && (

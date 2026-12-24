@@ -30,6 +30,7 @@ import type {
   FavoriteShayariItem,
   ReelProject,
   SavedAudioItem,
+  SavedMusicTrackItem,
   UserFeedbackItem,
   UserProfileRecord,
 } from '../types/reel';
@@ -201,7 +202,6 @@ export async function syncProjectToCloudFirestore(project: ReelProject): Promise
   const uid = services.auth.currentUser.uid;
   const docRef = doc(services.db, 'users', uid, 'reelProjects', project.id);
 
-  // Strip huge inline binary data URLs so documents stay cleanly below Firestore's 1MB limit
   const cloudSafeSlides = project.slides.map((s) => ({
     ...s,
     imageUrl: s.imageUrl.length > 120_000 ? '' : s.imageUrl,
@@ -510,7 +510,7 @@ export async function deleteFavoriteShayariFromCloud(favId: string): Promise<voi
   await deleteDoc(doc(services.db, 'users', services.auth.currentUser.uid, 'favoriteShayari', favId));
 }
 
-// ── Saved Audio Metadata ──
+// ── Saved Audio & Private Music Metadata (safely complies with users/{uid}/savedAudio rules) ──
 export async function syncSavedAudioMetadataToCloud(item: SavedAudioItem): Promise<void> {
   const services = ensureFirebaseServices();
   if (!services || !services.auth.currentUser) return;
@@ -523,6 +523,29 @@ export async function syncSavedAudioMetadataToCloud(item: SavedAudioItem): Promi
     voiceLabel: item.voiceLabel.slice(0, 140),
     speed: item.speed,
     durationSec: item.durationSec,
+    mimeType: item.mimeType,
+    createdAt: item.createdAt,
+  });
+}
+
+export async function syncSavedMusicMetadataToCloud(item: SavedMusicTrackItem): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return;
+  const uid = services.auth.currentUser.uid;
+  await setDoc(doc(services.db, 'users', uid, 'savedAudio', `music-${item.id}`.slice(0, 100)), {
+    id: item.id,
+    ownerId: uid,
+    kind: 'music',
+    title: item.title.slice(0, 200),
+    voiceLabel: `Music · ${item.mood}`.slice(0, 140),
+    mood: item.mood,
+    durationSec: item.durationSec,
+    sourceLabel: item.sourceLabel.slice(0, 200),
+    licenseInfo: item.licenseInfo.slice(0, 240),
+    attribution: item.attribution.slice(0, 200),
+    verifiedSafe: Boolean(item.verifiedSafe),
+    isFavorite: Boolean(item.isFavorite),
+    detectedBpm: item.detectedBpm || 0,
     mimeType: item.mimeType,
     createdAt: item.createdAt,
   });

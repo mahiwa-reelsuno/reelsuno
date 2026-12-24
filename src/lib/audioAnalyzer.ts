@@ -48,7 +48,7 @@ function computeWaveformPeaks(buffer: AudioBuffer, bars = 120): number[] {
       if (v > peak) peak = v;
       sumAbs += v;
     }
-    const val = (peak * 0.65 + (sumAbs / Math.max(1, end - start)) * 0.35);
+    const val = peak * 0.65 + (sumAbs / Math.max(1, end - start)) * 0.35;
     peaks.push(val);
     if (val > maxPeak) maxPeak = val;
   }
@@ -78,13 +78,63 @@ function computeRmsEnvelope(buffer: AudioBuffer, windowSec = 0.2): number[] {
   return env.map((v) => Number((v / maxRms).toFixed(3)));
 }
 
+// Lightweight time-domain autocorrelation pitch detector for human voice (80Hz - 360Hz)
+function estimateSegmentPitchHz(
+  channel: Float32Array,
+  sampleRate: number,
+  startSec: number,
+  endSec: number
+): number | undefined {
+  const midSec = (startSec + endSec) / 2;
+  const frameLen = Math.min(2048, Math.floor(sampleRate * 0.045));
+  const centerIdx = Math.floor(midSec * sampleRate);
+  const startIdx = Math.max(0, Math.min(channel.length - frameLen - 1, centerIdx - Math.floor(frameLen / 2)));
+  if (frameLen < 256 || startIdx + frameLen >= channel.length) return undefined;
+
+  let energy = 0;
+  for (let i = 0; i < frameLen; i++) {
+    const s = channel[startIdx + i];
+    energy += s * s;
+  }
+  if (energy / frameLen < 0.00025) return undefined;
+
+  const minLag = Math.floor(sampleRate / 360);
+  const maxLag = Math.min(Math.floor(frameLen / 2), Math.floor(sampleRate / 80));
+  if (maxLag <= minLag) return undefined;
+
+  let bestLag = -1;
+  let bestCorr = 0;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let corr = 0;
+    for (let i = 0; i < frameLen - lag; i++) {
+      corr += channel[startIdx + i] * channel[startIdx + i + lag];
+    }
+    if (corr > bestCorr) {
+      bestCorr = corr;
+      bestLag = lag;
+    }
+  }
+  if (bestLag <= 0) return undefined;
+  return Math.round(sampleRate / bestLag);
+}
+
+function classifySegmentTone(
+  avgEnergy: number,
+  peakEnergy: number,
+  pitchHz?: number
+): SpeechSegment['toneLabel'] {
+  if (peakEnergy >= 0.72 || avgEnergy >= 0.56) return 'intense-passionate';
+  if (avgEnergy <= 0.25 && (!pitchHz || pitchHz < 165)) return 'soft-calm';
+  if (pitchHz && pitchHz >= 185 && avgEnergy >= 0.34) return 'emotional-warm';
+  return 'reflective';
+}
+
 export function analyzeMusicBuffer(buffer: AudioBuffer): AudioAnalysisResult {
   const durationSec = Number(buffer.duration.toFixed(2));
   const waveformPeaks = computeWaveformPeaks(buffer, 140);
   const windowSec = 0.12;
   const energyEnvelope = computeRmsEnvelope(buffer, windowSec);
 
-  // Energy-onset beat estimation
   const onsets: number[] = [];
   let lastOnset = -0.3;
   for (let i = 2; i < energyEnvelope.length - 1; i++) {
@@ -96,7 +146,6 @@ export function analyzeMusicBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     }
   }
 
-  // Estimate BPM from median onset interval
   let estimatedBpm = 90;
   if (onsets.length >= 4) {
     const intervals: number[] = [];
@@ -112,12 +161,11 @@ export function analyzeMusicBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     }
   }
 
-  // Detect pauses / quiet sections (< 0.10 normalized energy for >= 0.55s)
   const pauses: Array<{ startSec: number; endSec: number }> = [];
   let pauseStart: number | null = null;
   for (let i = 0; i < energyEnvelope.length; i++) {
     const t = i * windowSec;
-    if (energyEnvelope[i] < 0.10) {
+    if (energyEnvelope[i] < 0.1) {
       if (pauseStart === null) pauseStart = t;
     } else if (pauseStart !== null) {
       if (t - pauseStart >= 0.55) {
@@ -130,7 +178,6 @@ export function analyzeMusicBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     pauses.push({ startSec: Number(pauseStart.toFixed(2)), endSec: durationSec });
   }
 
-  // Classify coarse sections (~20% chunks)
   const sections: AudioSection[] = [];
   const chunkCount = Math.min(8, Math.max(3, Math.round(durationSec / 6)));
   const chunkLen = durationSec / chunkCount;
@@ -160,7 +207,7 @@ export function analyzeMusicBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     moodEstimate = 'Energetic / Motivational or Attitude';
   } else if (avgEnergy > 0.42 && estimatedBpm >= 92) {
     moodEstimate = 'Balanced / Romantic or Groovy';
-  } else if (avgEnergy < 0.30 || estimatedBpm < 82) {
+  } else if (avgEnergy < 0.3 || estimatedBpm < 82) {
     moodEstimate = 'Slow / Sad, Romantic or Peaceful';
   }
 
@@ -229,6 +276,7 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
   const waveformPeaks = computeWaveformPeaks(buffer, 140);
   const windowSec = 0.08;
   const env = computeRmsEnvelope(buffer, windowSec);
+  const channel = buffer.getChannelData(0);
   const threshold = 0.11;
 
   const speechSegments: SpeechSegment[] = [];
@@ -237,8 +285,25 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
   let inSpeech = false;
   let segStart = 0;
   let segEnergySum = 0;
+  let segPeak = 0;
   let segFrames = 0;
   let pauseStart: number | null = 0;
+
+  const pushSegment = (start: number, end: number) => {
+    const avgE = Number((segEnergySum / Math.max(1, segFrames)).toFixed(2));
+    const peakE = Number(segPeak.toFixed(2));
+    const pitchHz = estimateSegmentPitchHz(channel, buffer.sampleRate, start, end);
+    const toneLabel = classifySegmentTone(avgE, peakE, pitchHz);
+    speechSegments.push({
+      startSec: Number(start.toFixed(2)),
+      endSec: Number(end.toFixed(2)),
+      durationSec: Number((end - start).toFixed(2)),
+      avgEnergy: avgE,
+      peakEnergy: peakE,
+      ...(pitchHz ? { pitchEstimateHz: pitchHz } : {}),
+      toneLabel,
+    });
+  };
 
   for (let i = 0; i < env.length; i++) {
     const t = i * windowSec;
@@ -251,22 +316,18 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
         inSpeech = true;
         segStart = t;
         segEnergySum = 0;
+        segPeak = 0;
         segFrames = 0;
         pauseStart = null;
       }
       segEnergySum += env[i];
+      if (env[i] > segPeak) segPeak = env[i];
       segFrames++;
     } else if (inSpeech) {
-      // Allow short gaps inside a single line
       const lookAheadActive = env.slice(i + 1, i + 5).some((v) => v >= threshold);
       if (!lookAheadActive) {
         if (t - segStart >= 0.35) {
-          speechSegments.push({
-            startSec: Number(segStart.toFixed(2)),
-            endSec: Number(t.toFixed(2)),
-            durationSec: Number((t - segStart).toFixed(2)),
-            avgEnergy: Number((segEnergySum / Math.max(1, segFrames)).toFixed(2)),
-          });
+          pushSegment(segStart, t);
         }
         inSpeech = false;
         pauseStart = t;
@@ -275,12 +336,7 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
   }
 
   if (inSpeech && durationSec - segStart >= 0.35) {
-    speechSegments.push({
-      startSec: Number(segStart.toFixed(2)),
-      endSec: durationSec,
-      durationSec: Number((durationSec - segStart).toFixed(2)),
-      avgEnergy: Number((segEnergySum / Math.max(1, segFrames)).toFixed(2)),
-    });
+    pushSegment(segStart, durationSec);
   }
 
   const speechDurationSec = Number(
@@ -290,10 +346,36 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
     Math.max(0, Math.min(1, 1 - speechDurationSec / Math.max(0.1, durationSec))).toFixed(2)
   );
 
-  // Use manual word count if provided; otherwise approximate ~2.1 Hindi/Hinglish words per active speech second
   const estimatedWords = manualWordCount > 0 ? manualWordCount : Math.round(speechDurationSec * 2.1);
   const estimatedWpm =
     speechDurationSec > 0.5 ? Math.round((estimatedWords / speechDurationSec) * 60) : 0;
+
+  const pitches = speechSegments
+    .map((s) => s.pitchEstimateHz)
+    .filter((p): p is number => typeof p === 'number' && p > 0);
+  const pitchMeanHz =
+    pitches.length > 0
+      ? Math.round(pitches.reduce((acc, v) => acc + v, 0) / pitches.length)
+      : undefined;
+
+  const peakEnergies = speechSegments.map((s) => s.peakEnergy ?? s.avgEnergy);
+  const maxPeak = peakEnergies.length > 0 ? Math.max(...peakEnergies) : 0;
+  const minAvg =
+    speechSegments.length > 0 ? Math.min(...speechSegments.map((s) => s.avgEnergy)) : 0;
+  const dynamicRange = Number(Math.max(0, maxPeak - minAvg).toFixed(2));
+
+  const meanEnergy =
+    speechSegments.length > 0
+      ? speechSegments.reduce((acc, s) => acc + s.avgEnergy, 0) / speechSegments.length
+      : 0;
+  let overallToneLabel = 'Warm Expressive Recitation';
+  if (meanEnergy >= 0.55 || estimatedWpm >= 130) {
+    overallToneLabel = 'Intense & Passionate Delivery';
+  } else if (meanEnergy <= 0.28 || estimatedWpm <= 85) {
+    overallToneLabel = 'Soft, Calm & Emotional Whisper';
+  } else if (dynamicRange >= 0.35) {
+    overallToneLabel = 'Dynamic Dramatic Storytelling';
+  }
 
   return {
     durationSec,
@@ -303,5 +385,8 @@ export function analyzeVoiceBuffer(buffer: AudioBuffer, manualWordCount = 0): Vo
     speechDurationSec,
     silenceRatio,
     estimatedWpm,
+    overallToneLabel,
+    ...(pitchMeanHz ? { pitchMeanHz } : {}),
+    dynamicRange,
   };
 }

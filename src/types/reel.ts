@@ -29,11 +29,18 @@ export type ReelEmotion =
   | 'romantic'
   | 'sad'
   | 'heartbreak'
-  | 'memories'
-  | 'motivational'
+  | 'anger'
   | 'attitude'
-  | 'friendship'
+  | 'hope'
+  | 'motivation'
+  | 'motivational'
+  | 'peace'
+  | 'nostalgia'
+  | 'memories'
+  | 'spiritual'
   | 'devotional'
+  | 'mixed'
+  | 'friendship'
   | 'funny'
   | 'patriotic'
   | 'nature'
@@ -55,6 +62,7 @@ export type KineticMotionType =
   | 'slide-right'
   | 'sway'
   | 'type-reveal'
+  | 'letter-reveal'
   | 'blur-focus'
   | 'vanish'
   | 'beat-pulse';
@@ -131,11 +139,16 @@ export interface LineKineticPlan {
 
 export type TextAnimationStyle =
   | 'word-by-word'
+  | 'letter-by-letter'
   | 'line-by-line'
   | 'typewriter'
   | 'fade'
   | 'glow'
+  | 'glow-breathing'
   | 'neon'
+  | 'light-sweep'
+  | 'text-shine'
+  | 'blur-reveal'
   | '3d-pop'
   | 'cinematic-zoom'
   | 'floating'
@@ -150,8 +163,10 @@ export type ParticleKind =
   | 'broken-glass'
   | 'embers'
   | 'rays'
+  | 'lens-flare'
   | 'sparks'
   | 'smoke'
+  | 'dust'
   | 'bokeh'
   | 'diya-gold'
   | 'confetti'
@@ -164,21 +179,46 @@ export type VideoResolution = '720p' | '1080p';
 export type VideoDuration = 15 | 30 | 45 | 60;
 
 export type BuiltInTemplateId =
-  | 'romantic-rose-garden'
+  | 'romantic-rose'
+  | 'deep-love'
   | 'rainy-memories'
   | 'broken-heart'
-  | 'golden-royal'
+  | 'alone-night'
+  | 'royal-golden'
   | 'dark-attitude'
+  | 'neon-attitude'
   | 'cinematic-motivation'
-  | 'dreamy-night'
-  | 'nature-mountains'
+  | 'success-mindset'
+  | 'dreamy-sky'
+  | 'moonlight'
+  | 'mountains'
+  | 'ocean-waves'
+  | 'forest-nature'
+  | 'royal-rajasthan'
+  | 'desert-sunset'
+  | 'spiritual-peace'
+  | 'devotional'
+  | 'friendship'
+  | 'memories'
+  | 'emotional-poetry'
+  | 'minimal-typography'
+  | 'luxury-gold'
+  | 'purple-galaxy'
   | 'neon-city'
-  | 'minimal-poetry'
-  | 'trending-lyrics';
+  | 'vintage-film'
+  | 'black-and-white'
+  | 'slow-motion-cinematic'
+  | 'trending-beat';
 
 export type ReelTemplateId =
   | 'ai-auto'
   | BuiltInTemplateId
+  | 'romantic-rose-garden'
+  | 'golden-royal'
+  | 'dreamy-night'
+  | 'nature-mountains'
+  | 'minimal-poetry'
+  | 'trending-lyrics'
   | 'Romantic'
   | 'Sad'
   | 'Royal'
@@ -187,7 +227,18 @@ export type ReelTemplateId =
 export type SlideEffect = 'zoom-in' | 'zoom-out' | 'fade' | 'slow-motion' | 'pan-up';
 export type SlideTransition = 'crossfade' | 'slide-up' | 'zoom-dissolve' | 'soft-flash';
 
-export type MusicCategory = 'Romantic' | 'Sad' | 'Emotional' | 'Motivational' | 'Piano' | 'Lo-fi';
+export type MusicCategory =
+  | 'Romantic'
+  | 'Sad'
+  | 'Emotional'
+  | 'Motivational'
+  | 'Royal'
+  | 'Cinematic'
+  | 'Ambient'
+  | 'Devotional'
+  | 'Attitude'
+  | 'Piano'
+  | 'Lo-fi';
 
 export type HindiSubtitleFont =
   | 'Noto Sans Devanagari'
@@ -249,6 +300,14 @@ export interface SubtitleStyleConfig {
   useEmojis?: boolean;
 }
 
+export interface VisualEffectsConfig {
+  lightSweep?: boolean;
+  textReflection?: boolean;
+  lensFlare?: boolean;
+  lightRays?: boolean;
+  glowBreathing?: boolean;
+}
+
 export interface VoiceoverTrack {
   source: 'none' | 'uploaded' | 'recorded' | 'ai_tts';
   label: string;
@@ -264,6 +323,7 @@ export interface VoiceoverTrack {
   detectedSegments?: SpeechSegment[];
   transcript?: string;
   speakingWpm?: number;
+  overallToneLabel?: string;
 }
 
 export interface BackgroundMusicSelection {
@@ -282,6 +342,9 @@ export interface BackgroundMusicSelection {
   detectedBpm?: number;
   beatTimes?: number[];
   moodEstimate?: string;
+  sourceLabel?: string;
+  licenseInfo?: string;
+  attribution?: string;
 }
 
 export interface ScenePlanItem {
@@ -317,6 +380,7 @@ export interface ReelProject {
   emotion?: ReelEmotion;
   effectIntensity?: number; // 0 - 100
   particleType?: ParticleKind;
+  visualEffects?: VisualEffectsConfig;
   editMode?: 'auto' | 'manual';
   title: string;
   shayariText: string;
@@ -371,6 +435,27 @@ export interface SavedAudioItem {
   projectId?: string;
 }
 
+export interface SavedMusicTrackItem {
+  id: string;
+  ownerScope?: string;
+  title: string;
+  mood: MusicCategory;
+  durationSec: number;
+  sourceLabel: string;
+  licenseInfo: string;
+  attribution: string;
+  verifiedSafe: boolean;
+  mimeType: string;
+  audioDataUrl: string;
+  isFavorite?: boolean;
+  lastUsedAt?: string;
+  createdAt: string;
+  detectedBpm?: number;
+  beatTimes?: number[];
+  moodEstimate?: string;
+  audioAnalysis?: AudioAnalysisResult;
+}
+
 export interface FavoriteShayariItem {
   id: string;
   title: string;
@@ -389,7 +474,11 @@ export interface LibraryMusicTrack {
   titleHindi: string;
   category: MusicCategory;
   bpm: number;
+  durationSec: number;
   description: string;
+  sourceLabel: string;
+  licenseInfo: string;
+  attribution: string;
   rootHz: number;
   scaleIntervals: number[];
   chordProgression: number[][];
@@ -429,6 +518,9 @@ export interface SpeechSegment {
   endSec: number;
   durationSec: number;
   avgEnergy: number;
+  peakEnergy?: number;
+  pitchEstimateHz?: number;
+  toneLabel?: 'soft-calm' | 'emotional-warm' | 'intense-passionate' | 'reflective';
 }
 
 export interface VoiceAnalysisResult {
@@ -439,6 +531,9 @@ export interface VoiceAnalysisResult {
   speechDurationSec: number;
   silenceRatio: number;
   estimatedWpm: number;
+  overallToneLabel?: string;
+  pitchMeanHz?: number;
+  dynamicRange?: number;
 }
 
 export interface CreativePreferenceEntry {

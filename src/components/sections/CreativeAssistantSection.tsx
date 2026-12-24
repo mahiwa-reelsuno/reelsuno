@@ -15,7 +15,10 @@ import type {
   ReelProject,
   UserFeedbackItem,
 } from '../../types/reel';
-import { processCreativeAssistantCommand } from '../../lib/assistantEngine';
+import {
+  getTransparentDirectorSummary,
+  processCreativeAssistantCommand,
+} from '../../lib/assistantEngine';
 
 interface CreativeAssistantSectionProps {
   project: ReelProject;
@@ -29,16 +32,16 @@ interface CreativeAssistantSectionProps {
 }
 
 const QUICK_PROMPTS = [
+  'Apply Royal Rajasthan template',
+  'Add light sweep and lens flare',
   'Music thoda kam karo',
   'Shayari ka text bada rakho aur golden glow lagao',
   'Romantic rose petals lagao',
   'Sad rain effect lagao',
-  'Attitude red smoke lagao',
+  'Hope mood aur Dreamy Sky lagao',
   'Voice aur music balance rakho',
-  'Mukta font aur fade transition lagao',
-  '15 second ki reel banao',
-  'Emoji band karo',
-  'Analyze my Shayari',
+  'Letter by letter animation lagao',
+  'How to get safe YouTube music?',
 ];
 
 export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> = ({
@@ -57,6 +60,8 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   const [feedbackNote, setFeedbackNote] = useState('');
   const [feedbackSavedMsg, setFeedbackSavedMsg] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const summary = getTransparentDirectorSummary(project);
 
   const handleSend = (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
@@ -114,7 +119,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             <span>Creative Assistant · क्रिएटिव असिस्टेंट</span>
           </h2>
           <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-            अपनी रील को हिंदी या Hinglish में एडिट करें — फ़ॉन्ट, रंग, म्यूज़िक, इफ़ेक्ट्स या स्पीड तुरंत बदलें और अपनी पसंद सेव करें।
+            अपनी रील को हिंदी या Hinglish में एडिट करें — टेम्पलेट, लाइट इफ़ेक्ट्स, म्यूज़िक, रंग या स्पीड तुरंत बदलें।
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -137,8 +142,23 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
         </div>
       </div>
 
+      {/* Current Transparent Director Summary */}
+      <div className="bg-[#141418] border border-amber-400/25 rounded-2xl p-4 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-amber-300">
+            Active Direction: {summary.emotionLabel} · {summary.templateName}
+          </span>
+          <span className="text-[11px] text-zinc-400">Local Creative-Rules Engine</span>
+        </div>
+        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-zinc-300">
+          {summary.reasons.map((r, idx) => (
+            <li key={idx}>• {r}</li>
+          ))}
+        </ul>
+      </div>
+
       {/* Quick Prompts */}
-      <div className="bg-[#120d1d] border border-violet-300/12 rounded-2xl p-4">
+      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4">
         <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2.5">
           Try a Hindi / Hinglish Editing Command
         </p>
@@ -148,7 +168,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
               key={prompt}
               type="button"
               onClick={() => handleSend(prompt)}
-              className="px-3 py-1.5 rounded-lg border border-violet-300/15 bg-violet-500/8 hover:bg-violet-500/20 text-xs text-zinc-200 transition-colors cursor-pointer"
+              className="px-3 py-1.5 rounded-lg border border-white/10 bg-[#0c0c0f] hover:border-amber-400/40 text-xs text-zinc-200 transition-colors cursor-pointer"
             >
               {prompt}
             </button>
@@ -157,15 +177,14 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
       </div>
 
       {/* Chat Log */}
-      <div className="bg-[#120d1d] border border-violet-300/12 rounded-2xl p-4 flex flex-col min-h-[320px] max-h-[480px]">
+      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4 flex flex-col min-h-[320px] max-h-[480px]">
         <div className="flex-1 overflow-y-auto space-y-3 pr-1">
           {history.length === 0 && (
-            <div className="rounded-xl border border-dashed border-violet-300/20 p-5 text-center text-sm text-zinc-400">
+            <div className="rounded-xl border border-dashed border-white/15 p-5 text-center text-sm text-zinc-400">
               <p className="text-zinc-200 font-medium mb-1">नमस्ते! मैं आपका Creative Assistant हूँ।</p>
               <p className="text-xs">
-                Tell me how you want your Shayari reel to look — font size, golden glow, rain or rose
-                petals, lower music, or balanced voice. I will apply it immediately and ask before
-                remembering it for future reels.
+                Tell me how you want your Shayari reel to look — pick any of the 30 templates, add
+                light sweep or golden glow, adjust voice/music balance, and optionally remember your style.
               </p>
             </div>
           )}
@@ -175,8 +194,8 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
               key={msg.id}
               className={`rounded-xl p-3.5 text-sm whitespace-pre-wrap ${
                 msg.role === 'user'
-                  ? 'ml-auto max-w-[85%] bg-gradient-to-r from-violet-600/35 to-pink-600/35 border border-violet-400/30 text-white'
-                  : 'mr-auto max-w-[92%] bg-[#1a1329] border border-violet-300/12 text-zinc-200'
+                  ? 'ml-auto max-w-[85%] bg-amber-500/20 border border-amber-400/35 text-white'
+                  : 'mr-auto max-w-[92%] bg-[#0c0c0f] border border-white/10 text-zinc-200'
               }`}
             >
               <p className="leading-relaxed">{msg.text}</p>
@@ -186,7 +205,6 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                 </p>
               )}
 
-              {/* Pending Approval Cards before saving to Learning Memory */}
               {msg.pendingProposals && msg.pendingProposals.length > 0 && (
                 <div className="mt-3 space-y-2">
                   {msg.pendingProposals.map((prop) => {
@@ -219,7 +237,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                               }}
                               className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
                             >
-                              Approve & Save
+                              Approve &amp; Save
                             </button>
                             <button
                               type="button"
@@ -252,13 +270,13 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder='Type in Hindi/Hinglish: e.g. "Music thoda kam karo" or "Golden glow lagao"...'
-            className="flex-1 min-h-[44px] rounded-xl bg-[#0b0713] border border-violet-300/20 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-400"
+            placeholder='Type in Hindi/Hinglish: e.g. "Apply Royal Rajasthan" or "Golden glow lagao"...'
+            className="flex-1 min-h-[44px] rounded-xl bg-[#0c0c0f] border border-white/15 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
           />
           <button
             type="submit"
             disabled={!input.trim()}
-            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 disabled:opacity-45 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 disabled:opacity-45 text-zinc-950 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Send className="w-4 h-4" />
             <span className="hidden sm:inline">Apply</span>
@@ -267,7 +285,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
       </div>
 
       {/* Feedback Memory Box */}
-      <div className="bg-[#120d1d] border border-violet-300/12 rounded-2xl p-4 space-y-3">
+      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-white">Rate Current Reel Style</h3>
@@ -281,7 +299,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             value={feedbackNote}
             onChange={(e) => setFeedbackNote(e.target.value)}
             placeholder="Optional note (e.g., Text size felt right for Instagram)..."
-            className="flex-1 min-w-[200px] min-h-[38px] rounded-lg bg-[#0b0713] border border-violet-300/15 px-3 text-xs text-white placeholder:text-zinc-500"
+            className="flex-1 min-w-[200px] min-h-[38px] rounded-lg bg-[#0c0c0f] border border-white/12 px-3 text-xs text-white placeholder:text-zinc-500"
           />
           <button
             type="button"

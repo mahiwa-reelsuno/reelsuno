@@ -9,7 +9,12 @@ import type {
   WordKineticPlan,
 } from '../types/reel';
 import { EMOTION_PRESETS, getBuiltInTemplateById } from './creativeDirector';
-import { renderEmotionLightingOverlay, renderParticleEffects } from './effectsRenderer';
+import {
+  renderEmotionLightingOverlay,
+  renderLightRaysAndFlare,
+  renderMovingLightSweep,
+  renderParticleEffects,
+} from './effectsRenderer';
 
 export class ImageBitmapCache {
   private map = new Map<string, HTMLImageElement>();
@@ -63,6 +68,28 @@ export function getDimensionsForResolution(resolution: '720p' | '1080p'): {
   height: number;
 } {
   return resolution === '1080p' ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
+}
+
+// Grapheme cluster splitter so Devanagari matras, halants & conjuncts NEVER split across letters
+export function segmentDevanagariGraphemes(text: string): string[] {
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    try {
+      const seg = new (Intl as unknown as {
+        Segmenter: new (locale: string, opts: { granularity: string }) => {
+          segment: (s: string) => Iterable<{ segment: string }>;
+        };
+      }).Segmenter('hi', { granularity: 'grapheme' });
+      const out: string[] = [];
+      for (const part of seg.segment(text)) {
+        out.push(part.segment);
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // Fall back to regex cluster grouping below
+    }
+  }
+  const matches = text.match(/\P{M}\p{M}*|\s|./gu);
+  return matches || Array.from(text);
 }
 
 interface ActiveSlideLookup {
@@ -132,8 +159,8 @@ function drawAnimatedGradientBg(
 
   ctx.save();
   switch (resolved.id) {
-    case 'nature-mountains': {
-      // Soft moonlight halo behind layered misty ridges
+    case 'mountains':
+    case 'forest-nature': {
       const moonGrad = ctx.createRadialGradient(
         canvasW * 0.52,
         canvasH * 0.24,
@@ -142,7 +169,7 @@ function drawAnimatedGradientBg(
         canvasH * 0.24,
         240 * s
       );
-      moonGrad.addColorStop(0, 'rgba(253, 230, 138, 0.36)');
+      moonGrad.addColorStop(0, resolved.id === 'forest-nature' ? 'rgba(190, 242, 100, 0.32)' : 'rgba(253, 230, 138, 0.36)');
       moonGrad.addColorStop(0.5, 'rgba(110, 231, 183, 0.12)');
       moonGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
       ctx.fillStyle = moonGrad;
@@ -170,8 +197,64 @@ function drawAnimatedGradientBg(
       break;
     }
 
-    case 'neon-city': {
-      // Distant glowing city skyline blocks + blurred warm/cyan reflections
+    case 'ocean-waves': {
+      // Moonlit horizon glow + animated ocean wave layers
+      const seaGlow = ctx.createRadialGradient(
+        canvasW * 0.5, canvasH * 0.46, 12 * s,
+        canvasW * 0.5, canvasH * 0.46, 360 * s
+      );
+      seaGlow.addColorStop(0, 'rgba(125, 211, 252, 0.34)');
+      seaGlow.addColorStop(1, 'rgba(4, 27, 45, 0)');
+      ctx.fillStyle = seaGlow;
+      ctx.fillRect(0, canvasH * 0.2, canvasW, canvasH * 0.5);
+
+      const waveLayers = [
+        { y: canvasH * 0.62, amp: 24 * s, speed: 1.1, col: 'rgba(14, 116, 144, 0.48)' },
+        { y: canvasH * 0.72, amp: 30 * s, speed: 1.5, col: 'rgba(8, 76, 108, 0.68)' },
+        { y: canvasH * 0.83, amp: 22 * s, speed: 2.0, col: 'rgba(4, 34, 56, 0.90)' },
+      ];
+      waveLayers.forEach((wl, idx) => {
+        ctx.fillStyle = wl.col;
+        ctx.beginPath();
+        ctx.moveTo(0, canvasH);
+        for (let x = 0; x <= canvasW; x += 28 * s) {
+          const yOff = Math.sin(x * 0.008 + timeSec * wl.speed + idx) * wl.amp;
+          ctx.lineTo(x, wl.y + yOff);
+        }
+        ctx.lineTo(canvasW, canvasH);
+        ctx.closePath();
+        ctx.fill();
+      });
+      break;
+    }
+
+    case 'desert-sunset': {
+      const sunY = canvasH * 0.42;
+      const sunGrad = ctx.createRadialGradient(canvasW * 0.5, sunY, 16 * s, canvasW * 0.5, sunY, 260 * s);
+      sunGrad.addColorStop(0, 'rgba(254, 240, 138, 0.72)');
+      sunGrad.addColorStop(0.32, 'rgba(251, 146, 60, 0.34)');
+      sunGrad.addColorStop(1, 'rgba(138, 57, 24, 0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, canvasW, canvasH * 0.7);
+
+      const dunes = [
+        { y: canvasH * 0.68, col: 'rgba(124, 45, 18, 0.68)', curve: 65 * s },
+        { y: canvasH * 0.80, col: 'rgba(67, 20, 7, 0.92)', curve: -55 * s },
+      ];
+      dunes.forEach((d) => {
+        ctx.fillStyle = d.col;
+        ctx.beginPath();
+        ctx.moveTo(0, canvasH);
+        ctx.quadraticCurveTo(canvasW * 0.48, d.y + d.curve, canvasW, d.y);
+        ctx.lineTo(canvasW, canvasH);
+        ctx.closePath();
+        ctx.fill();
+      });
+      break;
+    }
+
+    case 'neon-city':
+    case 'neon-attitude': {
       const buildingWidths = [74, 58, 92, 64, 108, 68, 86, 62, 96, 72, 80, 90, 76, 88];
       let bx = -20 * s;
       ctx.fillStyle = 'rgba(7, 9, 16, 0.78)';
@@ -181,14 +264,19 @@ function drawAnimatedGradientBg(
         const by = canvasH * 0.84 - h;
         ctx.fillRect(bx, by, w - 4 * s, h + canvasH * 0.2);
 
-        // Soft glowing neon edge window band
-        const accent = idx % 2 === 0 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(249, 115, 22, 0.26)';
+        const accent =
+          resolved.id === 'neon-attitude'
+            ? idx % 2 === 0
+              ? 'rgba(34, 211, 238, 0.32)'
+              : 'rgba(245, 158, 11, 0.30)'
+            : idx % 2 === 0
+              ? 'rgba(56, 189, 248, 0.24)'
+              : 'rgba(249, 115, 22, 0.26)';
         ctx.fillStyle = accent;
         ctx.fillRect(bx + 10 * s, by + 18 * s, Math.max(8 * s, w - 24 * s), 6 * s);
         ctx.fillStyle = 'rgba(7, 9, 16, 0.78)';
         bx += w;
       });
-      // Wet street neon reflection
       const roadGrad = ctx.createLinearGradient(0, canvasH * 0.78, 0, canvasH);
       roadGrad.addColorStop(0, 'rgba(249, 115, 22, 0.16)');
       roadGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.12)');
@@ -198,23 +286,27 @@ function drawAnimatedGradientBg(
       break;
     }
 
-    case 'dreamy-night': {
-      // Soft glowing moon orb + subtle twinkling starfield
+    case 'moonlight':
+    case 'purple-galaxy':
+    case 'dreamy-sky': {
       const mx = canvasW * 0.72;
       const my = canvasH * 0.21;
-      const mGlow = ctx.createRadialGradient(mx, my, 12 * s, mx, my, 210 * s);
-      mGlow.addColorStop(0, 'rgba(254, 243, 199, 0.48)');
+      const mGlow = ctx.createRadialGradient(mx, my, 12 * s, mx, my, 220 * s);
+      mGlow.addColorStop(
+        0,
+        resolved.id === 'purple-galaxy' ? 'rgba(216, 180, 254, 0.45)' : 'rgba(254, 243, 199, 0.50)'
+      );
       mGlow.addColorStop(0.35, 'rgba(251, 191, 36, 0.16)');
       mGlow.addColorStop(1, 'rgba(13, 16, 34, 0)');
       ctx.fillStyle = mGlow;
       ctx.fillRect(0, 0, canvasW, canvasH * 0.55);
 
-      for (let i = 0; i < 42; i++) {
+      for (let i = 0; i < 48; i++) {
         const sx = (((i * 193.7) % 100) / 100) * canvasW;
-        const sy = (((i * 317.3) % 62) / 100) * canvasH;
+        const sy = (((i * 317.3) % 66) / 100) * canvasH;
         const twinkle = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(timeSec * 1.8 + i));
         const sr = (1.5 + (i % 3) * 1.1) * s;
-        ctx.fillStyle = `rgba(254, 243, 199, ${twinkle * 0.7})`;
+        ctx.fillStyle = `rgba(254, 243, 199, ${twinkle * 0.72})`;
         ctx.beginPath();
         ctx.arc(sx, sy, sr, 0, Math.PI * 2);
         ctx.fill();
@@ -222,38 +314,68 @@ function drawAnimatedGradientBg(
       break;
     }
 
-    case 'golden-royal': {
-      // Royal arch frame halo
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.20)';
-      ctx.lineWidth = Math.max(1.5, 2.2 * s);
+    case 'royal-golden':
+    case 'royal-rajasthan':
+    case 'spiritual-peace':
+    case 'luxury-gold': {
+      // Royal ornate halo + scalloped mandala arch
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.24)';
+      ctx.lineWidth = Math.max(1.5, 2.4 * s);
       ctx.beginPath();
       ctx.arc(canvasW * 0.5, canvasH * 0.46, canvasW * 0.36, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(249, 115, 22, 0.14)';
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.15)';
       ctx.beginPath();
-      ctx.arc(canvasW * 0.5, canvasH * 0.46, canvasW * 0.41, 0, Math.PI * 2);
+      ctx.arc(canvasW * 0.5, canvasH * 0.46, canvasW * 0.42, 0, Math.PI * 2);
       ctx.stroke();
+
+      if (resolved.id === 'royal-rajasthan') {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.26)';
+        ctx.beginPath();
+        ctx.moveTo(canvasW * 0.14, canvasH * 0.9);
+        ctx.lineTo(canvasW * 0.14, canvasH * 0.28);
+        ctx.quadraticCurveTo(canvasW * 0.5, canvasH * 0.08, canvasW * 0.86, canvasH * 0.28);
+        ctx.lineTo(canvasW * 0.86, canvasH * 0.9);
+        ctx.stroke();
+      }
       break;
     }
 
-    case 'minimal-poetry': {
-      // Clean editorial hairline frame with warm matte corner sheen
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.22)';
+    case 'vintage-film': {
+      // 35mm celluloid film sprocket borders & subtle projector gate glow
+      ctx.fillStyle = 'rgba(8, 6, 4, 0.72)';
+      ctx.fillRect(0, 0, canvasW * 0.065, canvasH);
+      ctx.fillRect(canvasW * 0.935, 0, canvasW * 0.065, canvasH);
+      ctx.fillStyle = 'rgba(254, 243, 199, 0.16)';
+      const step = 92 * s;
+      const scroll = (timeSec * 35 * s) % step;
+      for (let y = -step + scroll; y < canvasH; y += step) {
+        ctx.fillRect(14 * s, y, 28 * s, 44 * s);
+        ctx.fillRect(canvasW - 42 * s, y, 28 * s, 44 * s);
+      }
+      break;
+    }
+
+    case 'slow-motion-cinematic':
+    case 'black-and-white': {
+      // Anamorphic cinema letterbox matte top & bottom
+      ctx.fillStyle = 'rgba(4, 4, 6, 0.88)';
+      ctx.fillRect(0, 0, canvasW, canvasH * 0.075);
+      ctx.fillRect(0, canvasH * 0.925, canvasW, canvasH * 0.075);
+      break;
+    }
+
+    case 'minimal-typography': {
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.24)';
       ctx.lineWidth = Math.max(1, 2 * s);
       ctx.strokeRect(canvasW * 0.08, canvasH * 0.07, canvasW * 0.84, canvasH * 0.86);
       break;
     }
 
-    case 'trending-lyrics': {
-      // Sweeping diagonal saffron-gold cinema light beam
-      const sweepX = canvasW * (0.2 + 0.6 * (0.5 + 0.5 * Math.sin(timeSec * 0.55)));
-      const beam = ctx.createLinearGradient(sweepX - 240 * s, 0, sweepX + 240 * s, canvasH);
-      beam.addColorStop(0, 'rgba(249, 115, 22, 0)');
-      beam.addColorStop(0.5, 'rgba(251, 191, 36, 0.16)');
-      beam.addColorStop(1, 'rgba(249, 115, 22, 0)');
-      ctx.fillStyle = beam;
-      ctx.fillRect(0, 0, canvasW, canvasH);
+    case 'trending-beat':
+    case 'success-mindset': {
+      renderMovingLightSweep(ctx, canvasW, canvasH, timeSec, 0.9, '251, 191, 36');
       break;
     }
 
@@ -442,13 +564,14 @@ function cleanWordForHighlightMatch(word: string): string {
   return word.replace(/[।,.;:!?"'()[\]—-]/g, '').trim().toLowerCase();
 }
 
-function getBeatStrength(beatTimes: number[] | undefined, timeSec: number): number {
+// Returns sparse peak strength on strong beats only (skipping every odd beat so lighting never strobes)
+function getSparseBeatStrength(beatTimes: number[] | undefined, timeSec: number): number {
   if (!beatTimes || beatTimes.length === 0) return 0;
   let best = 0;
-  for (let i = 0; i < beatTimes.length; i++) {
+  for (let i = 0; i < beatTimes.length; i += 2) {
     const diff = timeSec - beatTimes[i];
-    if (diff >= 0 && diff < 0.24) {
-      const s = 1 - diff / 0.24;
+    if (diff >= 0 && diff < 0.26) {
+      const s = 1 - diff / 0.26;
       if (s > best) best = s;
     }
   }
@@ -465,9 +588,9 @@ function renderSubtitleCue(
   beatStrength: number
 ): void {
   const style = project.subtitleStyle;
+  const vfx = project.visualEffects;
   const scaleFactor = canvasW / 1080;
   const fontSize = Math.round(Math.max(30, style.fontSize) * scaleFactor);
-  // Generous line-height so Hindi upper/lower matras NEVER clip
   const lineHeight = Math.round(fontSize * 1.56);
   const anim: TextAnimationStyle = cue.animation || style.animation || 'glow';
   const animSpeed = Math.max(0.5, Math.min(2.0, style.animationSpeed || 1));
@@ -487,6 +610,7 @@ function renderSubtitleCue(
 
   let yOffsetAnim = 0;
   let textScale = 1;
+  let blurRevealPx = 0;
 
   if (anim === 'line-by-line' || anim === 'fade') {
     yOffsetAnim = elapsed < fadeWindow ? (1 - elapsed / fadeWindow) * 24 * scaleFactor : 0;
@@ -494,18 +618,25 @@ function renderSubtitleCue(
     yOffsetAnim = Math.sin(timeSec * 1.9 * animSpeed) * 11 * scaleFactor;
   } else if (anim === 'cinematic-zoom') {
     textScale = 0.92 + Math.min(1, progress * 1.2) * 0.14;
+  } else if (anim === 'blur-reveal') {
+    const t = Math.min(1, elapsed / (0.55 / animSpeed));
+    blurRevealPx = (1 - t) * 12 * scaleFactor;
+    textScale = 1.08 - 0.08 * t;
   } else if (anim === '3d-pop') {
     const enter = Math.min(1, elapsed / (0.28 / animSpeed));
     textScale = 0.72 + Math.sin(enter * (Math.PI / 2)) * 0.31;
     if (enter >= 1) textScale = 1.0;
   } else if (anim === 'beat-sync') {
-    textScale = 1 + beatStrength * 0.085;
+    textScale = 1 + beatStrength * 0.075;
   } else if (elapsed < 0.24) {
     yOffsetAnim = (1 - elapsed / 0.24) * 14 * scaleFactor;
   }
 
   ctx.save();
   ctx.globalAlpha = cueAlpha;
+  if (blurRevealPx > 0.3 && 'filter' in ctx) {
+    ctx.filter = `blur(${blurRevealPx.toFixed(1)}px)`;
+  }
   ctx.font = `600 ${fontSize}px "${chosenFont}", "Noto Sans Devanagari", "Mukta", sans-serif`;
   ctx.textBaseline = 'middle';
 
@@ -527,7 +658,6 @@ function renderSubtitleCue(
 
   const firstLineY = centerY - blockHeight / 2 + lineHeight / 2;
 
-  // Backdrop box (extra vertical padding protects Devanagari matras)
   if (style.backdropOpacity > 0) {
     let widestLine = 0;
     for (const lineWords of wrappedLines) {
@@ -555,7 +685,6 @@ function renderSubtitleCue(
       .filter(Boolean)
   );
 
-  // Word / Character reveal progress
   const totalWords = wrappedLines.reduce((sum, l) => sum + l.length, 0);
   const revealedWordsCount =
     anim === 'word-by-word'
@@ -563,18 +692,18 @@ function renderSubtitleCue(
       : totalWords;
 
   const fullTextStr = wrappedLines.map((l) => l.join(' ')).join(' ');
-  const totalChars = Array.from(fullTextStr).length;
+  const fullGraphemes = segmentDevanagariGraphemes(fullTextStr);
+  const totalChars = fullGraphemes.length;
   const revealedCharsCount =
-    anim === 'typewriter'
+    anim === 'typewriter' || anim === 'letter-by-letter'
       ? Math.max(1, Math.ceil(Math.min(1, progress * 1.32 * animSpeed) * totalChars))
       : totalChars;
 
-  // Shadows / Glow / Neon / 3D Depth
   const shadowAlpha = Math.max(0, Math.min(1, style.shadowIntensity / 100));
-  if (anim === 'glow') {
-    const pulse = 0.72 + Math.sin(timeSec * 3.1) * 0.28;
+  if (anim === 'glow' || anim === 'glow-breathing' || vfx?.glowBreathing) {
+    const pulse = 0.68 + Math.sin(timeSec * 2.8) * 0.32;
     ctx.shadowColor = glowColor;
-    ctx.shadowBlur = 28 * scaleFactor * pulse;
+    ctx.shadowBlur = (anim === 'glow-breathing' ? 36 : 28) * scaleFactor * pulse;
     ctx.shadowOffsetY = 0;
   } else if (anim === 'neon') {
     ctx.shadowColor = glowColor;
@@ -607,8 +736,8 @@ function renderSubtitleCue(
     const lineY = firstLineY + lineIdx * lineHeight;
     const spaceWidth = ctx.measureText(' ').width;
 
-    if (anim === 'typewriter') {
-      const graphemes = Array.from(fullLineText);
+    if (anim === 'typewriter' || anim === 'letter-by-letter') {
+      const graphemes = segmentDevanagariGraphemes(fullLineText);
       const remainingToShow = Math.max(0, revealedCharsCount - runningCharIdx);
       const visible = graphemes.slice(0, remainingToShow).join('');
       runningCharIdx += graphemes.length + 1;
@@ -616,13 +745,24 @@ function renderSubtitleCue(
       if (visible) {
         ctx.fillStyle = textColor;
         ctx.fillText(visible, cursorX, lineY);
-        if (remainingToShow < graphemes.length && Math.floor(timeSec * 3) % 2 === 0) {
+        if (anim === 'typewriter' && remainingToShow < graphemes.length && Math.floor(timeSec * 3) % 2 === 0) {
           const vw = ctx.measureText(visible).width;
           ctx.fillStyle = glowColor;
           ctx.fillRect(cursorX + vw + 4 * scaleFactor, lineY - fontSize * 0.48, 3 * scaleFactor, fontSize * 0.96);
         }
       }
       return;
+    }
+
+    // Subtle text floor reflection beneath last line when text-shine or visualEffects.textReflection enabled
+    if ((anim === 'text-shine' || vfx?.textReflection) && lineIdx === wrappedLines.length - 1) {
+      ctx.save();
+      ctx.translate(cursorX + lineWidth / 2, lineY + fontSize * 0.85);
+      ctx.scale(1, -0.35);
+      ctx.globalAlpha = cueAlpha * 0.18;
+      ctx.fillStyle = style.highlightColor || glowColor;
+      ctx.fillText(fullLineText, -lineWidth / 2, 0);
+      ctx.restore();
     }
 
     words.forEach((word, wIdx) => {
@@ -650,10 +790,22 @@ function renderSubtitleCue(
         ctx.restore();
       }
 
-      ctx.fillStyle = fillCol;
+      if (anim === 'text-shine' || anim === 'light-sweep') {
+        const wWidth = ctx.measureText(word).width;
+        const shinePos = (timeSec * 0.9 + wIdx * 0.15) % 1.6 - 0.3;
+        const grad = ctx.createLinearGradient(cursorX, lineY, cursorX + wWidth, lineY);
+        grad.addColorStop(0, fillCol);
+        grad.addColorStop(Math.max(0, Math.min(1, shinePos - 0.15)), fillCol);
+        grad.addColorStop(Math.max(0, Math.min(1, shinePos)), '#FFFFFF');
+        grad.addColorStop(Math.max(0, Math.min(1, shinePos + 0.15)), style.highlightColor || '#FDE68A');
+        grad.addColorStop(1, fillCol);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = fillCol;
+      }
       ctx.fillText(word, cursorX, lineY);
 
-      if (anim === 'glow') {
+      if (anim === 'glow' || anim === 'glow-breathing') {
         ctx.save();
         ctx.globalAlpha = cueAlpha * 0.42;
         ctx.fillText(word, cursorX, lineY);
@@ -664,16 +816,15 @@ function renderSubtitleCue(
     });
   });
 
-  // Particle-reveal shimmer sweep overlay
-  if (anim === 'particle-reveal' && progress < 0.45) {
-    const sweep = progress / 0.45;
-    const sweepX = canvasW * 0.12 + canvasW * 0.76 * sweep;
-    const shimmer = ctx.createRadialGradient(sweepX, centerY, 0, sweepX, centerY, 120 * scaleFactor);
-    shimmer.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
-    shimmer.addColorStop(0.5, `${glowColor}88`);
+  if ((anim === 'particle-reveal' || anim === 'light-sweep' || vfx?.lightSweep) && progress < 0.72) {
+    const sweep = progress / 0.72;
+    const sweepX = canvasW * 0.1 + canvasW * 0.8 * sweep;
+    const shimmer = ctx.createRadialGradient(sweepX, centerY, 0, sweepX, centerY, 130 * scaleFactor);
+    shimmer.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+    shimmer.addColorStop(0.5, `${glowColor}66`);
     shimmer.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = shimmer;
-    ctx.fillRect(sweepX - 130 * scaleFactor, centerY - blockHeight, 260 * scaleFactor, blockHeight * 2);
+    ctx.fillRect(sweepX - 135 * scaleFactor, centerY - blockHeight, 270 * scaleFactor, blockHeight * 2);
   }
 
   ctx.restore();
@@ -699,13 +850,13 @@ function renderKineticLinePerformance(
   beatStrength: number
 ): void {
   const style = project.subtitleStyle;
+  const vfx = project.visualEffects;
   const sf = canvasW / 1080;
   const baseFontSize = Math.round(Math.max(30, style.fontSize) * sf);
   const lineHeight = Math.round(baseFontSize * 1.62);
   const chosenFont = style.fontFamily || 'Tiro Devanagari Hindi';
   const preset = EMOTION_PRESETS[line.emotion] || EMOTION_PRESETS.romantic;
 
-  // Respect emotional visual silence before/after the line
   const activeStart = line.startTime + line.visualSilenceBefore;
   const activeEnd = line.endTime - line.visualSilenceAfter;
   if (timeSec < activeStart - 0.05 || timeSec > line.endTime) return;
@@ -717,7 +868,6 @@ function renderKineticLinePerformance(
   const maxLineWidth = canvasW * 0.8;
   const spaceW = ctx.measureText(' ').width * 1.15;
 
-  // Wrap WordKineticPlan[] onto lines preserving exact Devanagari word units
   const rows: WordKineticPlan[][] = [];
   let currentRow: WordKineticPlan[] = [];
   let currentRowW = 0;
@@ -743,7 +893,6 @@ function renderKineticLinePerformance(
   const blockCenterY = (clampedVertPct / 100) * canvasH;
   const firstRowY = blockCenterY - blockH / 2 + lineHeight / 2;
 
-  // Soft translucent backdrop behind kinetic block if enabled
   if (style.backdropOpacity > 0) {
     const alphaIn = easeOutCubic((timeSec - activeStart) / 0.35);
     const alphaOut =
@@ -762,7 +911,6 @@ function renderKineticLinePerformance(
     ctx.restore();
   }
 
-  // Render every single word with its own acting trajectory & physics
   rows.forEach((rowWords, rIdx) => {
     const widths = rowWords.map((wp) => {
       const fSize = Math.round(baseFontSize * (wp.fontScale || 1));
@@ -794,7 +942,6 @@ function renderKineticLinePerformance(
       const enterT = easeOutCubic(rawEnterT);
       const inv = 1 - enterT;
 
-      // Exit window
       const exitDur = Math.min(0.5, Math.max(0.2, line.visualSilenceAfter + 0.18));
       const exitStart = Math.max(enterStart + 0.25, wp.endTime - exitDur * 0.5);
       const exitT =
@@ -812,7 +959,6 @@ function renderKineticLinePerformance(
       let alpha = (wp.opacityPeak ?? 1) * (wp.stillHold ? Math.min(1, rawEnterT * 2.5) : enterT);
       let blurPx = (wp.blurFromPx || 0) * sf * inv;
 
-      // Entry motion choreography
       switch (wp.motionType) {
         case 'soft-reveal':
           dy += 18 * sf * inv;
@@ -859,15 +1005,15 @@ function renderKineticLinePerformance(
           alpha *= Math.max(0.25, 1 - Math.max(0, timeSec - (enterStart + animDur)) * 0.4);
           break;
         case 'beat-pulse':
-          scale *= 1 + (wp.beatSynced ? beatStrength * 0.12 : beatStrength * 0.06);
+          scale *= 1 + (wp.beatSynced ? beatStrength * 0.11 : beatStrength * 0.05);
           break;
         case 'still':
         case 'fade':
         case 'type-reveal':
+        case 'letter-reveal':
           break;
       }
 
-      // Motion path curvature during entrance
       if (inv > 0.001) {
         if (wp.motionPath === 'arc-up') dy -= Math.sin(enterT * Math.PI) * 26 * sf;
         else if (wp.motionPath === 'arc-down') dy += Math.sin(enterT * Math.PI) * 26 * sf;
@@ -878,13 +1024,11 @@ function renderKineticLinePerformance(
         }
       }
 
-      // Depth Z subtle parallax drift
       if (wp.depthZ) {
         scale *= 1 + wp.depthZ * 0.06;
         dx += wp.depthZ * Math.sin(timeSec * 0.8) * 6 * sf;
       }
 
-      // Exit animation
       if (exitT > 0) {
         alpha *= 1 - exitT;
         if (wp.exitType === 'float-up') dy -= 32 * sf * exitT;
@@ -909,7 +1053,6 @@ function renderKineticLinePerformance(
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      // Graceful Canvas blur filter (safe in modern browsers)
       if (blurPx > 0.4 && 'filter' in ctx) {
         ctx.filter = `blur(${Math.min(14, blurPx).toFixed(1)}px)`;
       }
@@ -920,18 +1063,24 @@ function renderKineticLinePerformance(
       }
       ctx.scale(scale, scale);
 
-      // Ink-wipe mask preserves full Devanagari shaping & matras
       if (wp.motionType === 'type-reveal' && enterT < 0.99) {
         ctx.beginPath();
         ctx.rect(-wWidth * 0.56, -fSize * 0.95, wWidth * 1.12 * enterT, fSize * 1.9);
         ctx.clip();
       }
 
-      // Shadow / emotional glow strictly reserved for anchor words
+      let renderWordText = wp.word;
+      if (wp.motionType === 'letter-reveal' && enterT < 0.99) {
+        const clusters = segmentDevanagariGraphemes(wp.word);
+        const visibleCount = Math.max(1, Math.ceil(enterT * clusters.length));
+        renderWordText = clusters.slice(0, visibleCount).join('');
+      }
+
       if (wp.importance === 'anchor') {
         const glowCol = wp.colorOverride || style.glowColor || preset.glowColor;
+        const breathe = vfx?.glowBreathing ? 0.78 + Math.sin(timeSec * 2.8) * 0.25 : 1;
         ctx.shadowColor = glowCol;
-        ctx.shadowBlur = 22 * sf;
+        ctx.shadowBlur = 22 * sf * breathe;
         ctx.shadowOffsetY = 0;
       } else {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
@@ -940,9 +1089,17 @@ function renderKineticLinePerformance(
       }
 
       ctx.fillStyle = wp.colorOverride || style.textColor || preset.textColor;
-      ctx.fillText(wp.word, 0, 0);
+      ctx.fillText(renderWordText, 0, 0);
 
-      // Subtle shard accent for 'break' words on entrance
+      if (vfx?.textReflection && rIdx === rows.length - 1) {
+        ctx.save();
+        ctx.translate(0, fSize * 0.78);
+        ctx.scale(1, -0.32);
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha)) * 0.18;
+        ctx.fillText(renderWordText, 0, 0);
+        ctx.restore();
+      }
+
       if (wp.motionType === 'break' && enterT < 0.7) {
         ctx.strokeStyle = `${wp.colorOverride || '#FB7185'}88`;
         ctx.lineWidth = Math.max(1, 1.8 * sf);
@@ -961,7 +1118,7 @@ function renderKineticLinePerformance(
 
 function drawSafeZoneGuides(ctx: CanvasRenderingContext2D, canvasW: number, canvasH: number): void {
   ctx.save();
-  ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
   ctx.lineWidth = Math.max(1.5, (canvasW / 1080) * 2.5);
   ctx.setLineDash([8, 6]);
 
@@ -972,7 +1129,7 @@ function drawSafeZoneGuides(ctx: CanvasRenderingContext2D, canvasW: number, canv
 
   ctx.strokeRect(left, top, canvasW - left - rightMargin, canvasH - top - bottomMargin);
 
-  ctx.fillStyle = 'rgba(167, 139, 250, 0.85)';
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
   ctx.font = `500 ${Math.round((canvasW / 1080) * 22)}px "DM Sans", sans-serif`;
   ctx.fillText('Reels / Shorts Safe Area', left + 12, top + 28);
   ctx.restore();
@@ -988,6 +1145,7 @@ export function renderReelFrame(
 ): void {
   const canvasW = ctx.canvas.width;
   const canvasH = ctx.canvas.height;
+  const vfx = project.visualEffects;
 
   ctx.fillStyle = '#0a0710';
   ctx.fillRect(0, 0, canvasW, canvasH);
@@ -1012,9 +1170,8 @@ export function renderReelFrame(
   );
   const particleType =
     activeKineticLine?.particleType || activeCue?.particleType || project.particleType || preset.particleType;
-  const beatStrength = getBeatStrength(project.music.beatTimes, timeSec);
+  const beatStrength = getSparseBeatStrength(project.music.beatTimes, timeSec);
 
-  // Per-line dynamic camera zoom & pan driven by Kinetic AI Director
   const useCameraTransform = Boolean(activeKineticLine);
   if (useCameraTransform && activeKineticLine) {
     const kDur = Math.max(0.5, activeKineticLine.endTime - activeKineticLine.startTime);
@@ -1089,9 +1246,12 @@ export function renderReelFrame(
     ctx.restore();
   }
 
-  // Dynamic beat flash pulse for attitude / motivational moods
-  if (beatStrength > 0.2 && (activeEmotion === 'attitude' || activeEmotion === 'motivational')) {
-    ctx.fillStyle = `rgba(255, 255, 255, ${beatStrength * 0.08 * effectIntensity01})`;
+  // Subtle sparse peak beat flash (never strobes every beat)
+  if (
+    beatStrength > 0.45 &&
+    (activeEmotion === 'attitude' || activeEmotion === 'motivation' || activeEmotion === 'motivational' || activeEmotion === 'anger')
+  ) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${(beatStrength - 0.45) * 0.11 * effectIntensity01})`;
     ctx.fillRect(0, 0, canvasW, canvasH);
   }
 
@@ -1105,6 +1265,22 @@ export function renderReelFrame(
     timeSec,
     activeKineticLine?.lightingColor || activeCue?.lightingColor
   );
+
+  // Reusable user-toggled lighting effects
+  if (vfx?.lightSweep) {
+    renderMovingLightSweep(ctx, canvasW, canvasH, timeSec, effectIntensity01);
+  }
+  if (vfx?.lightRays || vfx?.lensFlare) {
+    renderLightRaysAndFlare(
+      ctx,
+      canvasW,
+      canvasH,
+      timeSec,
+      effectIntensity01,
+      Boolean(vfx.lightRays),
+      Boolean(vfx.lensFlare)
+    );
+  }
 
   // Contrast scrim for crisp Devanagari legibility
   const scrim = ctx.createLinearGradient(0, 0, 0, canvasH);

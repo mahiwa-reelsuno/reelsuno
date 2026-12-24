@@ -5,13 +5,14 @@ import type {
   ReelProject,
   RenderedDownloadItem,
   SavedAudioItem,
+  SavedMusicTrackItem,
   StudioPreferences,
   UserFeedbackItem,
 } from '../types/reel';
 import { createDefaultCreativePreferences } from './assistantEngine';
 
 const DB_NAME = 'reelsuno_studio_db_v2';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PROJECTS = 'projects';
 const STORE_DOWNLOADS = 'downloads';
 const STORE_AUDIO = 'savedAudio';
@@ -19,6 +20,7 @@ const STORE_FAVORITES = 'favoriteShayari';
 const STORE_CREATIVE_PREFS = 'creativePreferences';
 const STORE_ASSISTANT_HISTORY = 'assistantHistory';
 const STORE_FEEDBACK = 'userFeedback';
+const STORE_SAVED_MUSIC = 'savedMusicLibrary';
 const PREFS_KEY = 'reelsuno_preferences_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -34,6 +36,7 @@ function openDatabase(): Promise<IDBDatabase> {
         STORE_CREATIVE_PREFS,
         STORE_ASSISTANT_HISTORY,
         STORE_FEEDBACK,
+        STORE_SAVED_MUSIC,
       ]) {
         if (!db.objectStoreNames.contains(name)) {
           db.createObjectStore(name, { keyPath: 'id' });
@@ -143,6 +146,59 @@ export async function listSavedAudioLocal(): Promise<SavedAudioItem[]> {
 
 export async function deleteSavedAudioLocal(audioId: string): Promise<void> {
   await deleteRecord(STORE_AUDIO, audioId);
+}
+
+// ── Saved Private Music Library (UID-scoped) ──
+export async function saveMusicTrackLocal(
+  item: SavedMusicTrackItem,
+  uid?: string | null
+): Promise<SavedMusicTrackItem> {
+  const record: SavedMusicTrackItem = {
+    ...item,
+    ownerScope: scopedKey(uid, 'music'),
+  };
+  await putRecord(STORE_SAVED_MUSIC, record);
+  return record;
+}
+
+export async function listSavedMusicTracksLocal(
+  uid?: string | null
+): Promise<SavedMusicTrackItem[]> {
+  const scope = scopedKey(uid, 'music');
+  const all = await getAllRecords<SavedMusicTrackItem>(STORE_SAVED_MUSIC);
+  return all
+    .filter((m) => !m.ownerScope || m.ownerScope === scope)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function deleteSavedMusicTrackLocal(trackId: string): Promise<void> {
+  await deleteRecord(STORE_SAVED_MUSIC, trackId);
+}
+
+export async function toggleFavoriteMusicTrackLocal(
+  track: SavedMusicTrackItem,
+  uid?: string | null
+): Promise<SavedMusicTrackItem> {
+  const updated: SavedMusicTrackItem = {
+    ...track,
+    ownerScope: scopedKey(uid, 'music'),
+    isFavorite: !track.isFavorite,
+  };
+  await putRecord(STORE_SAVED_MUSIC, updated);
+  return updated;
+}
+
+export async function markMusicTrackUsedLocal(
+  track: SavedMusicTrackItem,
+  uid?: string | null
+): Promise<SavedMusicTrackItem> {
+  const updated: SavedMusicTrackItem = {
+    ...track,
+    ownerScope: scopedKey(uid, 'music'),
+    lastUsedAt: new Date().toISOString(),
+  };
+  await putRecord(STORE_SAVED_MUSIC, updated);
+  return updated;
 }
 
 // ── Favourite Shayari ──

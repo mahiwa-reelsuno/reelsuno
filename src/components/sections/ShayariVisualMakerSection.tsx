@@ -9,6 +9,7 @@ import {
   Mic,
   Music,
   Play,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Upload,
@@ -27,6 +28,7 @@ import type {
   TextAlignment,
   TextAnimationStyle,
   VideoDuration,
+  VisualEffectsConfig,
 } from '../../types/reel';
 import {
   EMOTION_LIST,
@@ -53,6 +55,7 @@ interface ShayariVisualMakerSectionProps {
   onOpenKinetic: () => void;
   onOpenLibrary: () => void;
   onStartPreview: () => void;
+  onAutoSyncReel?: () => Promise<void> | void;
 }
 
 export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps> = ({
@@ -65,6 +68,7 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
   onOpenKinetic,
   onOpenLibrary,
   onStartPreview,
+  onAutoSyncReel,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
@@ -76,6 +80,9 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
   const [autoPerLine, setAutoPerLine] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showAllMoods, setShowAllMoods] = useState(false);
+  const [showAllTemplates, setShowAllTemplates] = useState(false);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [statusNote, setStatusNote] = useState('');
   const [createdBanner, setCreatedBanner] = useState('');
 
@@ -469,7 +476,7 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
         )}
       </section>
 
-      {/* STEP 3: Select Template or AI Auto (All 11 Built-in Templates) */}
+      {/* STEP 3: Select Template or AI Auto (All 30+ Built-in Templates) */}
       <section className="bg-[#141418] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -478,15 +485,25 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
             </span>
             <div>
               <h2 className="text-sm sm:text-base font-semibold text-white">
-                Choose Template · टेम्पलेट चुनें
+                Choose Template · टेम्पलेट चुनें ({REEL_TEMPLATES.length})
               </h2>
               <p className="text-[11px] text-zinc-400">
-                फोटो/वीडियो अपलोड करना ज़रूरी नहीं — सभी 11 टेम्पलेट तैयार हैं।
+                फोटो/वीडियो अपलोड करना ज़रूरी नहीं — सभी {REEL_TEMPLATES.length} सिनेमैटिक टेम्पलेट तैयार हैं।
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={templateSearch}
+                onChange={(e) => setTemplateSearch(e.target.value)}
+                placeholder="Search template..."
+                className="min-h-[38px] w-40 sm:w-48 pl-8 pr-2.5 rounded-xl bg-[#0c0c0f] border border-white/12 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+              />
+            </div>
             <input
               ref={bgUploadRef}
               type="file"
@@ -534,67 +551,125 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
           </span>
         </button>
 
-        {/* 11 Visual Template Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-          {REEL_TEMPLATES.map((tpl) => {
-            const active = selectedTemplate === tpl.id;
-            return (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => setSelectedTemplate(tpl.id)}
-                className={`group rounded-xl overflow-hidden border text-left transition-transform active:scale-[0.98] cursor-pointer flex flex-col ${
-                  active
-                    ? 'border-amber-400 ring-1 ring-amber-400/50'
-                    : 'border-white/10 hover:border-amber-400/40'
-                }`}
-              >
-                <div
-                  className="relative aspect-[16/10] w-full overflow-hidden flex items-center justify-center p-2.5"
-                  style={{
-                    background: `radial-gradient(circle at 50% 35%, ${tpl.gradientColors[1]}, ${tpl.gradientColors[0]} 60%, ${tpl.gradientColors[2]})`,
-                  }}
+        {/* Filtered / Curated 30+ Visual Template Cards */}
+        {(() => {
+          const q = templateSearch.trim().toLowerCase();
+          const matched = q
+            ? REEL_TEMPLATES.filter(
+                (t) =>
+                  t.name.toLowerCase().includes(q) ||
+                  t.nameHindi.toLowerCase().includes(q) ||
+                  t.emotion.toLowerCase().includes(q) ||
+                  t.tagline.toLowerCase().includes(q)
+              )
+            : REEL_TEMPLATES;
+          const visibleTemplates = q || showAllTemplates ? matched : matched.slice(0, 8);
+          return (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {visibleTemplates.map((tpl) => {
+                  const active = selectedTemplate === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setSelectedTemplate(tpl.id)}
+                      className={`group rounded-xl overflow-hidden border text-left transition-transform active:scale-[0.98] cursor-pointer flex flex-col ${
+                        active
+                          ? 'border-amber-400 ring-1 ring-amber-400/50'
+                          : 'border-white/10 hover:border-amber-400/40'
+                      }`}
+                    >
+                      <div
+                        className="relative aspect-[16/10] w-full overflow-hidden flex items-center justify-center p-2.5"
+                        style={{
+                          background: `radial-gradient(circle at 50% 35%, ${tpl.gradientColors[1]}, ${tpl.gradientColors[0]} 60%, ${tpl.gradientColors[2]})`,
+                        }}
+                      >
+                        {tpl.backdropUrl && (
+                          <img
+                            src={tpl.backdropUrl}
+                            alt={tpl.name}
+                            loading="lazy"
+                            className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:scale-105 transition-transform duration-300"
+                          />
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
+                        <span
+                          className="relative z-10 text-xs sm:text-sm font-semibold text-center leading-snug drop-shadow"
+                          style={{
+                            color: tpl.textColor,
+                            fontFamily: `"${tpl.fontFamily}", "Noto Sans Devanagari", sans-serif`,
+                            textShadow: `0 0 10px ${tpl.glowColor}`,
+                          }}
+                        >
+                          {tpl.previewSample}
+                        </span>
+                      </div>
+                      <div className="p-2.5 bg-[#0f0f13] flex-1">
+                        <div className="text-xs font-semibold text-white truncate">{tpl.name}</div>
+                        <div className="text-[11px] text-amber-300/90 truncate">{tpl.nameHindi}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!q && matched.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTemplates((v) => !v)}
+                  className="text-xs text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 cursor-pointer"
                 >
-                  {tpl.backdropUrl && (
-                    <img
-                      src={tpl.backdropUrl}
-                      alt={tpl.name}
-                      loading="lazy"
-                      className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:scale-105 transition-transform duration-300"
-                    />
+                  {showAllTemplates ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" /> कम टेम्पलेट दिखाएँ
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" /> सभी {matched.length} टेम्पलेट देखें
+                    </>
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
-                  <span
-                    className="relative z-10 text-xs sm:text-sm font-semibold text-center leading-snug drop-shadow"
-                    style={{
-                      color: tpl.textColor,
-                      fontFamily: `"${tpl.fontFamily}", "Noto Sans Devanagari", sans-serif`,
-                      textShadow: `0 0 10px ${tpl.glowColor}`,
-                    }}
-                  >
-                    {tpl.previewSample}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-[#0f0f13] flex-1">
-                  <div className="text-xs font-semibold text-white truncate">{tpl.name}</div>
-                  <div className="text-[11px] text-amber-300/90 truncate">{tpl.nameHindi}</div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </button>
+              )}
+            </>
+          );
+        })()}
       </section>
 
-      {/* STEP 4: Primary Action — Create My Reel with AI */}
+      {/* STEP 4: Primary Action — Create My Reel with AI + Auto Sync */}
       <section className="space-y-3">
-        <button
-          type="button"
-          onClick={() => handleCreateReelWithAI({ playAfter: true })}
-          className="w-full min-h-[56px] px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 hover:brightness-105 active:scale-[0.99] text-zinc-950 text-base font-bold inline-flex items-center justify-center gap-2.5 shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
-        >
-          <Sparkles className="w-5 h-5" />
-          <span>Create My Reel with AI · AI से रील बनाएँ</span>
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleCreateReelWithAI({ playAfter: true })}
+            className="sm:col-span-2 min-h-[56px] px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 hover:brightness-105 active:scale-[0.99] text-zinc-950 text-base font-bold inline-flex items-center justify-center gap-2.5 shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
+          >
+            <Sparkles className="w-5 h-5" />
+            <span>Create My Reel with AI · AI से रील बनाएँ</span>
+          </button>
+
+          {onAutoSyncReel && (
+            <button
+              type="button"
+              disabled={isAutoSyncing}
+              onClick={async () => {
+                setIsAutoSyncing(true);
+                try {
+                  await onAutoSyncReel();
+                  setCreatedBanner('Shayari + Voice + Music Beat Sync पूरा हो गया!');
+                  onStartPreview();
+                } finally {
+                  setIsAutoSyncing(false);
+                }
+              }}
+              className="min-h-[56px] px-4 py-3.5 rounded-2xl border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Wand2 className="w-4 h-4" />
+              <span>{isAutoSyncing ? 'Syncing Audio...' : 'Auto Sync All Audio'}</span>
+            </button>
+          )}
+        </div>
 
         {createdBanner && (
           <div className="rounded-xl bg-emerald-500/12 border border-emerald-400/30 px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm text-emerald-200">
@@ -948,6 +1023,49 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
                     Per-line AI mood
                   </label>
                 </div>
+              </div>
+            </div>
+
+            {/* Reusable Visual & Light Effects */}
+            <div className="space-y-2 pt-3 border-t border-white/8">
+              <h3 className="text-xs font-semibold text-amber-300">
+                Cinema Light &amp; Text Reflection Effects
+              </h3>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {(
+                  [
+                    { key: 'lightSweep', label: 'Moving Light Sweep' },
+                    { key: 'textReflection', label: 'Text Shine & Reflection' },
+                    { key: 'lensFlare', label: 'Lens Flare' },
+                    { key: 'lightRays', label: 'Light Rays' },
+                    { key: 'glowBreathing', label: 'Soft Glow Breathing' },
+                  ] as Array<{ key: keyof VisualEffectsConfig; label: string }>
+                ).map((item) => {
+                  const enabled = Boolean(project.visualEffects?.[item.key]);
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() =>
+                        onUpdateProject((prev) => ({
+                          ...prev,
+                          visualEffects: {
+                            ...(prev.visualEffects || {}),
+                            [item.key]: !prev.visualEffects?.[item.key],
+                          },
+                        }))
+                      }
+                      className={`min-h-[34px] px-3 rounded-lg border text-xs font-medium cursor-pointer ${
+                        enabled
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-white/12 bg-[#0c0c0f] text-zinc-300 hover:border-amber-400/35'
+                      }`}
+                    >
+                      {enabled ? '✓ ' : ''}
+                      {item.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
