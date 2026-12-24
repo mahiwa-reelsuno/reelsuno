@@ -1,6 +1,9 @@
 import type {
   AudioAnalysisResult,
   CreativePreferencesState,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  MemoryDirectorRecommendation,
   ReelEmotion,
   ReelProject,
   ReelTemplateId,
@@ -16,6 +19,7 @@ import {
 import { buildKineticTypographyPlan } from './kineticDirector';
 import { analyzeMusicBuffer } from './audioAnalyzer';
 import { ROYALTY_FREE_LIBRARY, synthesizeLibraryMusicBuffer } from './musicEngine';
+import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
 
 export interface CombinedDirectorOutput {
   updatedProject: ReelProject;
@@ -25,23 +29,27 @@ export interface CombinedDirectorOutput {
   beatCount: number;
   bpm: number;
   reasons: string[];
+  memoryRecommendation?: MemoryDirectorRecommendation;
 }
 
 /**
  * Coordinates:
- * 1) Shayari line emotion & important anchor words
- * 2) Voice speech segments, speaking WPM & start offset (text NEVER starts before speech)
- * 3) Music beat detection, BPM & energy sections (built-in or uploaded track)
- * 4) Audio balance with voice clarity above music (auto-ducking enabled when voice exists)
+ * 1) Learned Individual + Global Creative Memory rules (when confident & enabled)
+ * 2) Shayari line emotion & important anchor words
+ * 3) Voice speech segments, speaking WPM & start offset (text NEVER starts before speech)
+ * 4) Music beat detection, BPM & energy sections (built-in or uploaded track)
+ * 5) Audio balance with voice clarity above music (auto-ducking enabled when voice exists)
  */
 export async function runCombinedAIDirector(params: {
   project: ReelProject;
   preferences?: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
   overrideEmotion?: ReelEmotion;
   templateId?: ReelTemplateId;
   skipMusicSynth?: boolean;
 }): Promise<CombinedDirectorOutput> {
-  const { project, preferences } = params;
+  const { project, preferences, individualMemory, globalIntelligence } = params;
   const text = project.shayariText.trim();
   const detected = detectEmotionFromText(
     text,
@@ -50,13 +58,57 @@ export async function runCombinedAIDirector(params: {
   const activeEmotion: ReelEmotion = params.overrideEmotion || detected.emotion;
   const preset = EMOTION_PRESETS[activeEmotion] || EMOTION_PRESETS.romantic;
 
-  const chosenTemplateId = params.templateId ?? project.reelTemplate ?? 'ai-auto';
+  const requestedTemplateId = params.templateId ?? project.reelTemplate ?? 'ai-auto';
+  const memoryRecommendation = resolveMemoryAwareDirectorRecommendations({
+    shayariText: text,
+    explicitEmotion: activeEmotion,
+    explicitTemplateId: requestedTemplateId,
+    learningEnabled: preferences?.learningEnabled !== false,
+    individualMemory,
+    globalIntelligence,
+  });
+
+  const chosenTemplateId: ReelTemplateId =
+    requestedTemplateId === 'ai-auto' && memoryRecommendation.recommendedTemplateId
+      ? memoryRecommendation.recommendedTemplateId
+      : requestedTemplateId;
   const tpl = getBuiltInTemplateById(chosenTemplateId, activeEmotion);
+
+  const chosenParticle =
+    memoryRecommendation.recommendedParticle &&
+    !memoryRecommendation.avoidEffects.includes(`particle:${memoryRecommendation.recommendedParticle}`)
+      ? memoryRecommendation.recommendedParticle
+      : memoryRecommendation.avoidEffects.includes(`particle:${tpl.particleType}`)
+        ? preset.particleType
+        : tpl.particleType;
+
+  const chosenAnimation =
+    memoryRecommendation.recommendedAnimation &&
+    !memoryRecommendation.avoidEffects.includes(`anim:${memoryRecommendation.recommendedAnimation}`)
+      ? memoryRecommendation.recommendedAnimation
+      : tpl.animation;
+
+  const chosenTransition = memoryRecommendation.recommendedTransition || tpl.transition;
+
+  const mergedVisualEffects = {
+    ...(project.visualEffects || {}),
+    ...(memoryRecommendation.recommendedVisualEffects || {}),
+  };
+  for (const avoided of memoryRecommendation.avoidEffects) {
+    if (avoided === 'vfx:lightSweep') mergedVisualEffects.lightSweep = false;
+    if (avoided === 'vfx:textReflection') mergedVisualEffects.textReflection = false;
+    if (avoided === 'vfx:lensFlare') mergedVisualEffects.lensFlare = false;
+    if (avoided === 'vfx:lightRays') mergedVisualEffects.lightRays = false;
+    if (avoided === 'vfx:glowBreathing') mergedVisualEffects.glowBreathing = false;
+  }
 
   // Ensure music beat analysis exists even for built-in library tracks
   let audioAnalysis: AudioAnalysisResult | undefined = project.audioAnalysis;
   let beatTimes = project.music.beatTimes || audioAnalysis?.beatTimes || [];
   let detectedBpm = project.music.detectedBpm || audioAnalysis?.estimatedBpm || 72;
+
+  const preferredMusicCat =
+    memoryRecommendation.recommendedMusicCategory || preset.musicCategory;
 
   if (
     !params.skipMusicSynth &&
@@ -66,7 +118,7 @@ export async function runCombinedAIDirector(params: {
   ) {
     const libTrack =
       ROYALTY_FREE_LIBRARY.find((t) => t.id === project.music.trackId) ||
-      ROYALTY_FREE_LIBRARY.find((t) => t.category === preset.musicCategory) ||
+      ROYALTY_FREE_LIBRARY.find((t) => t.category === preferredMusicCat) ||
       ROYALTY_FREE_LIBRARY[0];
     if (libTrack) {
       try {
@@ -75,7 +127,6 @@ export async function runCombinedAIDirector(params: {
         beatTimes = audioAnalysis.beatTimes;
         detectedBpm = audioAnalysis.estimatedBpm || libTrack.bpm;
       } catch {
-        // Fallback to rhythmic beat grid derived from BPM if OfflineAudioContext unavailable
         const step = 60 / libTrack.bpm;
         beatTimes = Array.from(
           { length: Math.floor(project.duration / step) },
@@ -96,7 +147,10 @@ export async function runCombinedAIDirector(params: {
 
   const hasVoice =
     project.voiceover.source !== 'none' && Boolean(project.voiceover.audioDataUrl);
-  const voiceOffset = Math.max(0, project.voiceover.startOffsetSec ?? 0.25);
+  const voiceOffset = Math.max(
+    0,
+    project.voiceover.startOffsetSec ?? memoryRecommendation.recommendedVoiceOffsetSec ?? 0.25
+  );
   const speechSegments =
     hasVoice &&
     project.voiceover.detectedSegments &&
@@ -138,20 +192,23 @@ export async function runCombinedAIDirector(params: {
     offsetSpeechSegments
   );
 
-  // Balance Voice vs Music clarity automatically
-  const balancedVoiceVol = hasVoice ? Math.max(105, project.voiceover.volume || 105) : project.voiceover.volume;
+  // Balance Voice vs Music clarity automatically (incorporating learned voice timing preferences)
+  const balancedVoiceVol = hasVoice
+    ? Math.max(105, memoryRecommendation.recommendedVoiceVolume || project.voiceover.volume || 105)
+    : project.voiceover.volume;
   const balancedMusicVol = hasVoice
-    ? Math.min(38, project.music.volume || 36)
+    ? Math.min(38, memoryRecommendation.recommendedMusicVolume || project.music.volume || 36)
     : preferences?.learningEnabled
       ? preferences.preferredMusicVolume
-      : preset.suggestedMusicVolume;
+      : memoryRecommendation.recommendedMusicVolume ?? preset.suggestedMusicVolume;
 
   const linesCount = splitShayariLines(project.shayariText).length;
   const reasons: string[] = [
+    ...memoryRecommendation.explanations,
     `Detected overall mood: ${preset.label} (${preset.labelHindi})${
       detected.matchedKeywords.length > 0 ? ` from keywords (${detected.matchedKeywords.join(', ')})` : ''
     }.`,
-    `Applied template "${tpl.name}" with ${tpl.lighting} & ${tpl.particleType.replace('-', ' ')} particles.`,
+    `Applied template "${tpl.name}" with ${tpl.lighting}, ${chosenAnimation} text & ${chosenParticle.replace('-', ' ')} particles.`,
     `Choreographed ${linesCount} line(s) with distinct animations so consecutive lines never look identical.`,
   ];
 
@@ -165,23 +222,50 @@ export async function runCombinedAIDirector(params: {
     );
   }
 
+  const hasUserMedia = project.slides.some(
+    (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
+  );
+  const nextSlides = hasUserMedia
+    ? project.slides
+    : [
+        {
+          id: `tpl-${tpl.id}`,
+          name: tpl.name,
+          imageUrl: tpl.backdropUrl || '',
+          mediaType: (tpl.backdropUrl ? 'image' : 'gradient') as 'image' | 'gradient',
+          gradientColors: tpl.gradientColors,
+          duration: project.duration,
+          zoom: 1.06,
+          panX: 0,
+          panY: 0,
+          fitMode: 'cover' as const,
+          effect: 'zoom-in' as const,
+          transition: chosenTransition,
+        },
+      ];
+
   const updatedProject: ReelProject = {
     ...project,
     emotion: activeEmotion,
     reelTemplate: chosenTemplateId,
-    particleType: tpl.particleType,
+    particleType: chosenParticle,
     effectIntensity: tpl.effectIntensity,
-    globalTransition: tpl.transition,
+    globalTransition: chosenTransition,
+    visualEffects: mergedVisualEffects,
+    slides: nextSlides,
     audioAnalysis,
     scenePlan,
     kineticPlan,
     subtitles,
     voiceover: {
       ...project.voiceover,
+      startOffsetSec: voiceOffset,
       volume: balancedVoiceVol,
     },
     music: {
       ...project.music,
+      category:
+        project.music.source === 'library' ? preferredMusicCat : project.music.category,
       volume: balancedMusicVol,
       autoDuckWhenVoicePlays: hasVoice ? true : project.music.autoDuckWhenVoicePlays,
       detectedBpm,
@@ -194,7 +278,7 @@ export async function runCombinedAIDirector(params: {
       textColor: tpl.textColor,
       highlightColor: tpl.highlightColor,
       glowColor: tpl.glowColor,
-      animation: tpl.animation,
+      animation: chosenAnimation,
     },
   };
 
@@ -206,5 +290,7 @@ export async function runCombinedAIDirector(params: {
     beatCount: beatTimes.length,
     bpm: detectedBpm,
     reasons,
+    memoryRecommendation,
   };
 }
+

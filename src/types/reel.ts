@@ -8,6 +8,7 @@ export type DashboardSection =
   | 'learning'
   | 'library'
   | 'account'
+  | 'owner-dashboard'
   | 'downloads'
   | 'audio'
   | 'favorites';
@@ -632,3 +633,220 @@ export interface UserProfileRecord {
   lastLoginAt: string;
   updatedAt: string;
 }
+
+// ── Self-Learning Creative Memory System Types ──
+
+export type LearningEventType =
+  | 'reel_generated'
+  | 'manual_edit'
+  | 'ai_suggestion_accepted'
+  | 'ai_suggestion_rejected'
+  | 'regenerated'
+  | 'saved_project'
+  | 'downloaded'
+  | 'feedback_submitted';
+
+export interface LearningSessionEvent {
+  id: string;
+  sessionId: string;
+  eventType: LearningEventType;
+  templateId: string;
+  emotion: ReelEmotion;
+  appliedEffects: string[]; // e.g. ['particle:rose-petals', 'vfx:lightSweep', 'anim:glow-breathing']
+  removedEffects: string[]; // effects manually turned off / switched away from AI default
+  addedEffects: string[]; // effects manually turned on
+  musicCategory: MusicCategory;
+  musicVolume: number;
+  hasVoice: boolean;
+  voiceStartOffsetSec: number;
+  voiceVolume: number;
+  animationStyle: TextAnimationStyle;
+  kineticMotionsUsed: string[];
+  transition: SlideTransition;
+  duration: VideoDuration;
+  regeneratedCount: number;
+  explicitRating?: 'love' | 'good' | 'adjust';
+  feedbackTags?: string[];
+  source: string;
+  assistantVersion: string;
+  createdAt: string;
+}
+
+export interface LearnedCreativeRule {
+  id: string;
+  scope: 'individual' | 'global';
+  emotion: ReelEmotion;
+  recommendedTemplateId: string;
+  recommendedParticle: ParticleKind;
+  recommendedAnimation: TextAnimationStyle;
+  recommendedTransition: SlideTransition;
+  recommendedMusicCategory: MusicCategory;
+  recommendedVisualEffects: string[];
+  confidence: number; // 0 - 1
+  sampleCount: number;
+  positiveScore: number;
+  reason: string;
+  updatedAt: string;
+}
+
+export interface TemplatePerformanceStat {
+  templateId: string;
+  uses: number;
+  saves: number;
+  downloads: number;
+  loveCount: number;
+  adjustCount: number;
+  regenerateCount: number;
+  rejectionCount: number;
+  netScore: number;
+  confidence: number;
+  lastUsedAt: string;
+}
+
+export interface EffectPerformanceStat {
+  effectKey: string; // e.g. 'particle:rose-petals', 'vfx:lightSweep', 'anim:glow-breathing'
+  label: string;
+  category: 'particle' | 'visual-effect' | 'animation' | 'transition';
+  appliedCount: number;
+  keptCount: number;
+  manualAddCount: number;
+  manualRemoveCount: number;
+  loveCount: number;
+  adjustCount: number;
+  netScore: number;
+  confidence: number;
+}
+
+export interface MusicPreferenceStat {
+  key: string; // `${emotion}::${category}`
+  emotion: ReelEmotion;
+  category: MusicCategory;
+  uses: number;
+  keeps: number;
+  switchesAway: number;
+  avgVolume: number;
+  netScore: number;
+  confidence: number;
+}
+
+export interface EmotionMappingRule {
+  emotion: ReelEmotion;
+  preferredTemplateId: string;
+  preferredParticle: ParticleKind;
+  preferredAnimation: TextAnimationStyle;
+  preferredTransition: SlideTransition;
+  preferredMusicCategory: MusicCategory;
+  sampleCount: number;
+  confidence: number;
+  updatedAt: string;
+}
+
+export interface TextAnimationRule {
+  animation: string;
+  uses: number;
+  keeps: number;
+  manualChanges: number;
+  loveCount: number;
+  adjustCount: number;
+  successScore: number;
+  confidence: number;
+}
+
+export interface VoiceTimingLesson {
+  sampleCount: number;
+  avgStartOffsetSec: number;
+  preferredVoiceVolume: number;
+  preferredMusicVolumeWithVoice: number;
+  autoDuckRate: number;
+  confidence: number;
+  note: string;
+  updatedAt: string;
+}
+
+export interface LearningHistoryEntry {
+  id: string;
+  timestamp: string;
+  scope: 'individual' | 'global';
+  source: string;
+  summary: string;
+  ruleVersion: string;
+  confidence?: number;
+}
+
+export interface DetectedCreativeProblem {
+  id: string;
+  area: 'effect' | 'template' | 'music' | 'timing' | 'feedback';
+  title: string;
+  evidenceCount: number;
+  confidence: number;
+  recommendation: string;
+}
+
+export interface SuggestedTemplateOrEffect {
+  id: string;
+  kind: 'template' | 'effect' | 'rule';
+  title: string;
+  basedOnMood: ReelEmotion;
+  supportCount: number;
+  confidence: number;
+  rationale: string;
+}
+
+export interface IndividualCreativeMemory {
+  uidScope: string;
+  assistantVersion: string;
+  totalEvents: number;
+  creativeRules: LearnedCreativeRule[];
+  templatePerformance: Record<string, TemplatePerformanceStat>;
+  effectPerformance: Record<string, EffectPerformanceStat>;
+  musicPreferences: Record<string, MusicPreferenceStat>;
+  emotionMapping: Partial<Record<ReelEmotion, EmotionMappingRule>>;
+  textAnimationRules: Record<string, TextAnimationRule>;
+  voiceTimingLessons: VoiceTimingLesson;
+  moodCounts: Partial<Record<ReelEmotion, number>>;
+  improvementRequestCounts: Record<string, number>;
+  recentEvents: LearningSessionEvent[];
+  learningHistory: LearningHistoryEntry[];
+  updatedAt: string;
+}
+
+export interface GlobalCreativeIntelligence {
+  id: 'aggregate';
+  assistantVersion: string;
+  totalEvents: number;
+  contributorCount: number;
+  minSampleThreshold: number;
+  minConfidenceThreshold: number;
+  creativeRules: LearnedCreativeRule[];
+  templatePerformance: Record<string, TemplatePerformanceStat>;
+  effectPerformance: Record<string, EffectPerformanceStat>;
+  musicPreferences: Record<string, MusicPreferenceStat>;
+  emotionMapping: Partial<Record<ReelEmotion, EmotionMappingRule>>;
+  textAnimationRules: Record<string, TextAnimationRule>;
+  voiceTimingLessons: VoiceTimingLesson;
+  moodCounts: Partial<Record<ReelEmotion, number>>;
+  improvementRequestCounts: Record<string, number>;
+  detectedProblems: DetectedCreativeProblem[];
+  suggestedAdditions: SuggestedTemplateOrEffect[];
+  learningHistory: LearningHistoryEntry[];
+  source: string;
+  updatedAt: string;
+}
+
+export interface MemoryDirectorRecommendation {
+  recommendedTemplateId?: ReelTemplateId;
+  recommendedEmotion?: ReelEmotion;
+  recommendedParticle?: ParticleKind;
+  recommendedAnimation?: TextAnimationStyle;
+  recommendedTransition?: SlideTransition;
+  recommendedMusicCategory?: MusicCategory;
+  recommendedVisualEffects?: Partial<VisualEffectsConfig>;
+  recommendedVoiceOffsetSec?: number;
+  recommendedVoiceVolume?: number;
+  recommendedMusicVolume?: number;
+  avoidEffects: string[];
+  explanations: string[];
+  appliedRuleSource: 'individual' | 'global' | 'blended' | 'default';
+  topConfidence: number;
+}
+

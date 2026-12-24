@@ -11,6 +11,9 @@ import {
 import type {
   AssistantChatMessage,
   CreativePreferencesState,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  LearningEventType,
   PendingPreferenceProposal,
   ReelProject,
   UserFeedbackItem,
@@ -19,12 +22,22 @@ import {
   getTransparentDirectorSummary,
   processCreativeAssistantCommand,
 } from '../../lib/assistantEngine';
+import { resolveMemoryAwareDirectorRecommendations } from '../../lib/learningEngine';
 
 interface CreativeAssistantSectionProps {
   project: ReelProject;
   onUpdateProject: (updater: (prev: ReelProject) => ReelProject) => void;
   preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
   onApproveProposal: (proposal: PendingPreferenceProposal) => void;
+  onRecordLearningEvent?: (params: {
+    project: ReelProject;
+    eventType: LearningEventType;
+    removedEffects?: string[];
+    addedEffects?: string[];
+    source: string;
+  }) => void;
   history: AssistantChatMessage[];
   onHistoryChange: (messages: AssistantChatMessage[]) => void;
   onSubmitFeedback: (item: UserFeedbackItem) => void;
@@ -48,7 +61,10 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   project,
   onUpdateProject,
   preferences,
+  individualMemory,
+  globalIntelligence,
   onApproveProposal,
+  onRecordLearningEvent,
   history,
   onHistoryChange,
   onSubmitFeedback,
@@ -62,6 +78,14 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const summary = getTransparentDirectorSummary(project);
+  const memoryRec = resolveMemoryAwareDirectorRecommendations({
+    shayariText: project.shayariText,
+    explicitEmotion: summary.detectedEmotion,
+    explicitTemplateId: project.reelTemplate,
+    learningEnabled: preferences.learningEnabled,
+    individualMemory,
+    globalIntelligence,
+  });
 
   const handleSend = (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
@@ -76,7 +100,13 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
 
     const res = processCreativeAssistantCommand(text, project, preferences);
     if (res.projectUpdater) {
-      onUpdateProject(res.projectUpdater);
+      const nextProject = res.projectUpdater(project);
+      onUpdateProject(() => nextProject);
+      onRecordLearningEvent?.({
+        project: nextProject,
+        eventType: 'manual_edit',
+        source: 'CreativeAssistant-Command',
+      });
     }
 
     const botMsg: AssistantChatMessage = {
@@ -142,16 +172,20 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
         </div>
       </div>
 
-      {/* Current Transparent Director Summary */}
+      {/* Current Transparent Director Summary + Memory Insight */}
       <div className="bg-[#141418] border border-amber-400/25 rounded-2xl p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-amber-300">
             Active Direction: {summary.emotionLabel} · {summary.templateName}
           </span>
-          <span className="text-[11px] text-zinc-400">Local Creative-Rules Engine</span>
+          <span className="text-[11px] text-zinc-400">
+            {memoryRec.appliedRuleSource !== 'default'
+              ? `Memory: ${memoryRec.appliedRuleSource} (${Math.round(memoryRec.topConfidence * 100)}% conf)`
+              : 'Local Creative-Rules Engine'}
+          </span>
         </div>
         <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-zinc-300">
-          {summary.reasons.map((r, idx) => (
+          {[...memoryRec.explanations, ...summary.reasons].slice(0, 6).map((r, idx) => (
             <li key={idx}>• {r}</li>
           ))}
         </ul>
@@ -234,6 +268,11 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                               onClick={() => {
                                 onApproveProposal(prop);
                                 setApprovedIds((p) => ({ ...p, [prop.id]: true }));
+                                onRecordLearningEvent?.({
+                                  project,
+                                  eventType: 'ai_suggestion_accepted',
+                                  source: 'CreativeAssistant-Approve',
+                                });
                               }}
                               className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
                             >
@@ -241,7 +280,14 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                             </button>
                             <button
                               type="button"
-                              onClick={() => setDismissedIds((p) => ({ ...p, [prop.id]: true }))}
+                              onClick={() => {
+                                setDismissedIds((p) => ({ ...p, [prop.id]: true }));
+                                onRecordLearningEvent?.({
+                                  project,
+                                  eventType: 'ai_suggestion_rejected',
+                                  source: 'CreativeAssistant-Dismiss',
+                                });
+                              }}
                               aria-label="Skip preference"
                               className="p-1 rounded-md border border-zinc-600 text-zinc-400 hover:text-white cursor-pointer"
                             >

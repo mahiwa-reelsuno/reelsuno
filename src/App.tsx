@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brain,
   Film,
@@ -10,6 +10,7 @@ import {
   Palette,
   Save,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   UserCircle2,
@@ -22,6 +23,10 @@ import type {
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  LearningEventType,
+  LearningSessionEvent,
   PendingPreferenceProposal,
   ReelProject,
   RenderedDownloadItem,
@@ -40,27 +45,42 @@ import {
   createDefaultCreativePreferences,
 } from './lib/assistantEngine';
 import {
+  applyLearningEventToGlobalIntelligence,
+  applyLearningEventToIndividualMemory,
+  buildLearningEventFromProject,
+  createDefaultGlobalIntelligence,
+  createDefaultIndividualMemory,
+  isVerifiedOwnerAccount,
+} from './lib/learningEngine';
+import {
   deleteFavoriteShayariLocal,
   deleteFeedbackLocal,
   deleteProjectLocal,
   deleteRenderedDownload,
   deleteSavedAudioLocal,
   deleteSavedMusicTrackLocal,
+  enqueuePendingLearningEventLocal,
   listFavoriteShayariLocal,
   listFeedbackLocal,
+  listPendingLearningEventsLocal,
   listProjectsLocal,
   listRenderedDownloads,
   listSavedAudioLocal,
   listSavedMusicTracksLocal,
   loadAssistantHistoryLocal,
   loadCreativePreferencesLocal,
+  loadGlobalIntelligenceCacheLocal,
+  loadIndividualCreativeMemoryLocal,
   loadStudioPreferences,
   markMusicTrackUsedLocal,
+  removePendingLearningEventLocal,
   resetCreativePreferencesLocal,
   saveAssistantHistoryLocal,
   saveAudioLocal,
   saveCreativePreferencesLocal,
   saveFeedbackLocal,
+  saveGlobalIntelligenceCacheLocal,
+  saveIndividualCreativeMemoryLocal,
   saveMusicTrackLocal,
   saveProjectLocal,
   saveStudioPreferences,
@@ -75,11 +95,17 @@ import {
   fetchCreativePreferencesFromCloud,
   fetchFavoriteShayariFromCloud,
   fetchFeedbackFromCloud,
+  fetchGlobalCreativeIntelligenceFromCloud,
+  fetchIndividualCreativeMemoryFromCloud,
   fetchProjectsFromCloudFirestore,
+  flushSanitizedEventsToGlobalIntelligenceCloud,
   isStandaloneFirebaseConfigured,
+  publishOwnerDashboardSnapshotCloud,
+  recordSanitizedLearningEventToCloud,
   subscribeToFirebaseAuth,
   syncCreativePreferencesToCloud,
   syncFeedbackToCloud,
+  syncIndividualCreativeMemoryToCloud,
   syncProjectToCloudFirestore,
   syncSavedAudioMetadataToCloud,
   syncSavedMusicMetadataToCloud,
@@ -97,6 +123,7 @@ import {
   LearningPreferencesSection,
   type SyncBadgeState,
 } from './components/sections/LearningPreferencesSection';
+import { OwnerLearningDashboardSection } from './components/sections/OwnerLearningDashboardSection';
 import { AccountSettingsSection } from './components/sections/AccountSettingsSection';
 import { MyProjectsSection } from './components/sections/MyProjectsSection';
 import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
@@ -146,6 +173,12 @@ export default function App() {
   const [creativePrefs, setCreativePrefs] = useState<CreativePreferencesState>(() =>
     createDefaultCreativePreferences()
   );
+  const [individualMemory, setIndividualMemory] = useState<IndividualCreativeMemory>(() =>
+    createDefaultIndividualMemory('guest')
+  );
+  const [globalIntelligence, setGlobalIntelligence] = useState<GlobalCreativeIntelligence>(() =>
+    createDefaultGlobalIntelligence()
+  );
   const [assistantHistory, setAssistantHistory] = useState<AssistantChatMessage[]>([]);
   const [feedbackList, setFeedbackList] = useState<UserFeedbackItem[]>([]);
   const [prefsSyncState, setPrefsSyncState] = useState<SyncBadgeState>('local-only');
@@ -160,9 +193,65 @@ export default function App() {
   });
   const [toast, setToast] = useState<string>('');
 
+  const sessionIdRef = useRef<string>(`sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const regeneratedCountRef = useRef<number>(0);
+  const latestIndividualRef = useRef<IndividualCreativeMemory>(individualMemory);
+  const activeUidRef = useRef<string | null>(null);
+  const learningEnabledRef = useRef<boolean>(creativePrefs.learningEnabled);
+  const pendingCloudEventsRef = useRef<LearningSessionEvent[]>([]);
+  const syncBatchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    latestIndividualRef.current = individualMemory;
+  }, [individualMemory]);
+
+  useEffect(() => {
+    activeUidRef.current = firebaseUser?.uid || null;
+  }, [firebaseUser?.uid]);
+
+  useEffect(() => {
+    learningEnabledRef.current = creativePrefs.learningEnabled;
+  }, [creativePrefs.learningEnabled]);
+
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(''), 2800);
+  }, []);
+
+  const flushQueuedLearningBatch = useCallback(async (uid: string) => {
+    if (!uid || activeUidRef.current !== uid) return;
+    const batchEvents = pendingCloudEventsRef.current.splice(0, 15);
+    const currentModel = latestIndividualRef.current;
+
+    try {
+      if (currentModel.uidScope === uid && currentModel.totalEvents > 0) {
+        await syncIndividualCreativeMemoryToCloud(uid, currentModel);
+      }
+      for (const ev of batchEvents) {
+        await recordSanitizedLearningEventToCloud(uid, ev);
+      }
+      if (batchEvents.length > 0) {
+        const updatedGlobal = await flushSanitizedEventsToGlobalIntelligenceCloud(uid, batchEvents);
+        if (updatedGlobal) {
+          setGlobalIntelligence(updatedGlobal);
+          await saveGlobalIntelligenceCacheLocal(updatedGlobal).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Queue failed events locally in IndexedDB for automatic retry on next sign-in / sync
+      for (const ev of batchEvents) {
+        await enqueuePendingLearningEventLocal(ev, uid).catch(() => undefined);
+      }
+    }
+  }, []);
+
+  // Flush pending batch on unmount or page hide
+  useEffect(() => {
+    return () => {
+      if (syncBatchTimerRef.current !== null) {
+        window.clearTimeout(syncBatchTimerRef.current);
+      }
+    };
   }, []);
 
   // Load server capability flags (no LLM fields)
@@ -199,18 +288,30 @@ export default function App() {
     });
   }, []);
 
-  // Load UID-isolated creative preferences, assistant history, feedback & private music library
+  // Load UID-isolated creative preferences, self-learning memory, assistant history, feedback & private music library
   const loadScopedUserData = useCallback(async (uid: string | null) => {
-    const [prefs, hist, fb, musicLib] = await Promise.all([
+    if (syncBatchTimerRef.current !== null) {
+      window.clearTimeout(syncBatchTimerRef.current);
+      syncBatchTimerRef.current = null;
+    }
+    pendingCloudEventsRef.current = [];
+    regeneratedCountRef.current = 0;
+
+    const [prefs, hist, fb, musicLib, localIndMem, localGlobalMem] = await Promise.all([
       loadCreativePreferencesLocal(uid),
       loadAssistantHistoryLocal(uid),
       listFeedbackLocal(uid),
       listSavedMusicTracksLocal(uid).catch(() => []),
+      loadIndividualCreativeMemoryLocal(uid),
+      loadGlobalIntelligenceCacheLocal(),
     ]);
     setCreativePrefs(prefs);
     setAssistantHistory(hist);
     setFeedbackList(fb);
     setSavedMusicTracks(musicLib);
+    setIndividualMemory(localIndMem);
+    latestIndividualRef.current = localIndMem;
+    setGlobalIntelligence(localGlobalMem);
 
     if (!uid) {
       setPrefsSyncState('local-only');
@@ -221,9 +322,28 @@ export default function App() {
 
     setPrefsSyncError('');
     try {
-      const [cloudPrefs, cloudFeedback] = await Promise.all([
+      // Retry any offline queued learning events scoped strictly to this UID
+      const pendingOffline = await listPendingLearningEventsLocal(uid);
+      if (pendingOffline.length > 0) {
+        const offlineEvents = pendingOffline.map((q) => q.event);
+        try {
+          for (const ev of offlineEvents) {
+            await recordSanitizedLearningEventToCloud(uid, ev);
+          }
+          await flushSanitizedEventsToGlobalIntelligenceCloud(uid, offlineEvents);
+          for (const item of pendingOffline) {
+            await removePendingLearningEventLocal(item.id);
+          }
+        } catch {
+          // Will retry next session if still offline/blocked
+        }
+      }
+
+      const [cloudPrefs, cloudFeedback, cloudIndMem, cloudGlobalMem] = await Promise.all([
         fetchCreativePreferencesFromCloud(uid),
         fetchFeedbackFromCloud(uid),
+        fetchIndividualCreativeMemoryFromCloud(uid).catch(() => null),
+        fetchGlobalCreativeIntelligenceFromCloud().catch(() => null),
       ]);
 
       if (cloudPrefs) {
@@ -237,6 +357,19 @@ export default function App() {
         };
         setCreativePrefs(merged);
         await saveCreativePreferencesLocal(merged, uid);
+      }
+
+      if (cloudIndMem && cloudIndMem.totalEvents >= localIndMem.totalEvents) {
+        setIndividualMemory(cloudIndMem);
+        latestIndividualRef.current = cloudIndMem;
+        await saveIndividualCreativeMemoryLocal(cloudIndMem, uid).catch(() => undefined);
+      } else if (localIndMem.totalEvents > (cloudIndMem?.totalEvents ?? 0)) {
+        await syncIndividualCreativeMemoryToCloud(uid, localIndMem).catch(() => undefined);
+      }
+
+      if (cloudGlobalMem && cloudGlobalMem.totalEvents >= localGlobalMem.totalEvents) {
+        setGlobalIntelligence(cloudGlobalMem);
+        await saveGlobalIntelligenceCacheLocal(cloudGlobalMem).catch(() => undefined);
       }
 
       if (cloudFeedback.length > 0) {
@@ -331,6 +464,72 @@ export default function App() {
     });
   }, []);
 
+  const handleRecordLearningEvent = useCallback(
+    (params: {
+      project: ReelProject;
+      eventType: LearningEventType;
+      removedEffects?: string[];
+      addedEffects?: string[];
+      explicitRating?: 'love' | 'good' | 'adjust';
+      feedbackTags?: string[];
+      source: string;
+    }) => {
+      if (!learningEnabledRef.current) return;
+
+      if (params.eventType === 'regenerated') {
+        regeneratedCountRef.current += 1;
+      } else if (params.eventType === 'saved_project') {
+        regeneratedCountRef.current = 0;
+      }
+
+      const event = buildLearningEventFromProject({
+        project: params.project,
+        sessionId: sessionIdRef.current,
+        eventType: params.eventType,
+        removedEffects: params.removedEffects,
+        addedEffects: params.addedEffects,
+        regeneratedCount: regeneratedCountRef.current,
+        explicitRating: params.explicitRating,
+        feedbackTags: params.feedbackTags,
+        source: params.source,
+      });
+
+      const uid = activeUidRef.current;
+      setIndividualMemory((prev) => {
+        const scopedPrev =
+          prev.uidScope === (uid || 'guest')
+            ? prev
+            : createDefaultIndividualMemory(uid || 'guest');
+        const next = applyLearningEventToIndividualMemory(scopedPrev, event);
+        latestIndividualRef.current = next;
+        saveIndividualCreativeMemoryLocal(next, uid).catch(() => undefined);
+        return next;
+      });
+
+      // Keep local aggregate intelligence updated for offline visibility & preview;
+      // when signed in, debounce & atomically flush non-PII events to Firestore.
+      setGlobalIntelligence((prev) => {
+        const next = applyLearningEventToGlobalIntelligence(prev, event, {
+          isNewContributor: !uid && prev.contributorCount === 0,
+        });
+        saveGlobalIntelligenceCacheLocal(next).catch(() => undefined);
+        return next;
+      });
+
+      if (uid) {
+        pendingCloudEventsRef.current.push(event);
+        if (syncBatchTimerRef.current !== null) {
+          window.clearTimeout(syncBatchTimerRef.current);
+        }
+        syncBatchTimerRef.current = window.setTimeout(() => {
+          syncBatchTimerRef.current = null;
+          flushQueuedLearningBatch(uid).catch(() => undefined);
+        }, 1600);
+      }
+    },
+    [flushQueuedLearningBatch]
+  );
+
   const handleSaveCurrentProject = useCallback(async () => {
     const updated: ReelProject = {
       ...project,
@@ -342,8 +541,16 @@ export default function App() {
       const rest = prev.filter((p) => p.id !== updated.id);
       return [updated, ...rest];
     });
+    if (firebaseUser) {
+      syncProjectToCloudFirestore(updated).catch(() => undefined);
+    }
+    handleRecordLearningEvent({
+      project: updated,
+      eventType: 'saved_project',
+      source: 'save-button',
+    });
     flashToast('Project saved locally.');
-  }, [project, flashToast]);
+  }, [project, firebaseUser, handleRecordLearningEvent, flashToast]);
 
   const handleUpdateStudioPrefs = useCallback((next: StudioPreferences) => {
     setStudioPrefs(next);
@@ -403,7 +610,12 @@ export default function App() {
 
   const handleResetCreativeMemory = useCallback(async () => {
     const fresh = await resetCreativePreferencesLocal(firebaseUser?.uid);
+    const freshInd = createDefaultIndividualMemory(firebaseUser?.uid || 'guest');
     setCreativePrefs(fresh);
+    setIndividualMemory(freshInd);
+    latestIndividualRef.current = freshInd;
+    await saveIndividualCreativeMemoryLocal(freshInd, firebaseUser?.uid).catch(() => undefined);
+    pendingCloudEventsRef.current = [];
     setPrefsSyncError('');
     if (!firebaseUser) {
       setPrefsSyncState('local-only');
@@ -413,6 +625,9 @@ export default function App() {
     setPrefsSyncState('syncing');
     try {
       const res = await syncCreativePreferencesToCloud(firebaseUser.uid, fresh);
+      await syncIndividualCreativeMemoryToCloud(firebaseUser.uid, freshInd, {
+        allowEmptyReset: true,
+      }).catch(() => undefined);
       setPrefsLastSyncedAt(res.syncedAt);
       setPrefsSyncState('synced');
     } catch (err) {
@@ -435,6 +650,12 @@ export default function App() {
     setPrefsSyncError('');
     try {
       const res = await syncCreativePreferencesToCloud(firebaseUser.uid, creativePrefs);
+      if (latestIndividualRef.current.totalEvents > 0) {
+        await syncIndividualCreativeMemoryToCloud(firebaseUser.uid, latestIndividualRef.current);
+      }
+      if (pendingCloudEventsRef.current.length > 0) {
+        await flushQueuedLearningBatch(firebaseUser.uid);
+      }
       for (const item of feedbackList) {
         await syncFeedbackToCloud(firebaseUser.uid, item);
       }
@@ -450,7 +671,7 @@ export default function App() {
       setPrefsSyncError(msg);
       throw new Error(msg);
     }
-  }, [firebaseUser, creativePrefs, feedbackList]);
+  }, [firebaseUser, creativePrefs, feedbackList, flushQueuedLearningBatch]);
 
   const handleImportCreativePreferences = useCallback(
     async (nextPrefs: CreativePreferencesState, nextFeedback: UserFeedbackItem[]) => {
@@ -483,6 +704,13 @@ export default function App() {
     (item: UserFeedbackItem) => {
       setFeedbackList((prev) => [item, ...prev]);
       saveFeedbackLocal(item, firebaseUser?.uid).catch(() => undefined);
+      handleRecordLearningEvent({
+        project,
+        eventType: 'feedback_submitted',
+        explicitRating: item.rating,
+        feedbackTags: item.tags,
+        source: 'feedback-panel',
+      });
       if (firebaseUser) {
         setPrefsSyncState('unsynced');
         syncFeedbackToCloud(firebaseUser.uid, item).catch((err) => {
@@ -496,7 +724,7 @@ export default function App() {
       }
       flashToast('Feedback saved to your learning memory.');
     },
-    [firebaseUser, flashToast]
+    [firebaseUser, project, handleRecordLearningEvent, flashToast]
   );
 
   const handleDeleteFeedback = useCallback(
@@ -569,53 +797,111 @@ export default function App() {
           setSavedMusicTracks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
         })
         .catch(() => undefined);
+      const nextMusic = {
+        ...project.music,
+        source: 'uploaded' as const,
+        trackId: track.id,
+        title: track.title,
+        category: track.mood,
+        uploadedDataUrl: track.audioDataUrl,
+        trimStartSec: 0,
+        trimEndSec: Number(Math.min(track.durationSec || project.duration, project.duration).toFixed(1)),
+        detectedBpm: track.detectedBpm,
+        beatTimes: track.beatTimes,
+        moodEstimate: track.moodEstimate || track.mood,
+        sourceLabel: track.sourceLabel,
+        licenseInfo: track.licenseInfo,
+        attribution: track.attribution,
+      };
       updateProject((prev) => ({
         ...prev,
         audioAnalysis: track.audioAnalysis ?? prev.audioAnalysis,
         music: {
           ...prev.music,
-          source: 'uploaded',
-          trackId: track.id,
-          title: track.title,
-          category: track.mood,
-          uploadedDataUrl: track.audioDataUrl,
-          trimStartSec: 0,
+          ...nextMusic,
           trimEndSec: Number(Math.min(track.durationSec || prev.duration, prev.duration).toFixed(1)),
-          detectedBpm: track.detectedBpm,
-          beatTimes: track.beatTimes,
-          moodEstimate: track.moodEstimate || track.mood,
-          sourceLabel: track.sourceLabel,
-          licenseInfo: track.licenseInfo,
-          attribution: track.attribution,
         },
       }));
+      handleRecordLearningEvent({
+        project: {
+          ...project,
+          music: nextMusic,
+        },
+        eventType: 'manual_edit',
+        source: 'music-library',
+      });
       flashToast(`Selected "${track.title}" for your reel.`);
     },
-    [firebaseUser?.uid, updateProject, flashToast]
+    [firebaseUser?.uid, project, updateProject, handleRecordLearningEvent, flashToast]
   );
 
   const handleRunCombinedSync = useCallback(async () => {
     setIsSyncingDirector(true);
     try {
+      const wasAlreadyGenerated =
+        Boolean(project.kineticPlan && project.kineticPlan.length > 0) && !project.isDemo;
       const result = await runCombinedAIDirector({
         project,
         preferences: creativePrefs,
+        individualMemory,
+        globalIntelligence,
       });
-      setProject({
+      const updatedProject: ReelProject = {
         ...result.updatedProject,
         isDemo: false,
         updatedAt: new Date().toISOString(),
-      });
+      };
+      setProject(updatedProject);
       setSyncReasons(result.reasons);
+      handleRecordLearningEvent({
+        project: updatedProject,
+        eventType: wasAlreadyGenerated ? 'regenerated' : 'reel_generated',
+        source: 'ai-director-sync',
+      });
       flashToast(
         `AI Director synced "${result.templateName}" · ${result.bpm} BPM (${result.beatCount} beats)`
       );
     } finally {
       setIsSyncingDirector(false);
     }
-  }, [project, creativePrefs, flashToast]);
+  }, [project, creativePrefs, individualMemory, globalIntelligence, handleRecordLearningEvent, flashToast]);
+
+  const isOwner = isVerifiedOwnerAccount(firebaseUser?.email, firebaseUser?.emailVerified);
+
+  useEffect(() => {
+    if (activeSection === 'owner-dashboard' && !isOwner) {
+      setActiveSection('maker');
+    }
+  }, [activeSection, isOwner]);
+
+  const visibleNavItems = isOwner
+    ? [
+        ...NAV_ITEMS,
+        {
+          id: 'owner-dashboard' as DashboardSection,
+          label: 'Owner Learning',
+          hindi: 'लर्निंग डैशबोर्ड',
+          icon: ShieldCheck,
+        },
+      ]
+    : NAV_ITEMS;
+
+  const handleRefreshGlobalCloud = useCallback(async () => {
+    const cloudGlobal = await fetchGlobalCreativeIntelligenceFromCloud();
+    if (cloudGlobal) {
+      setGlobalIntelligence(cloudGlobal);
+      await saveGlobalIntelligenceCacheLocal(cloudGlobal).catch(() => undefined);
+    }
+  }, []);
+
+  const handlePublishOwnerSnapshot = useCallback(async () => {
+    await publishOwnerDashboardSnapshotCloud(globalIntelligence);
+  }, [globalIntelligence]);
 
   const handleNavigate = (section: DashboardSection) => {
+    if (section === 'owner-dashboard' && !isOwner) {
+      return;
+    }
     if (section === 'downloads' || section === 'audio' || section === 'favorites') {
       setActiveSection('projects');
       setProjectsSubTab(section);
@@ -639,7 +925,7 @@ export default function App() {
     ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
     studioPanelMode !== 'default';
 
-  const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeSection) || NAV_ITEMS[0];
+  const currentNavMeta = visibleNavItems.find((n) => n.id === activeSection) || visibleNavItems[0];
 
   return (
     <div className="min-h-screen bg-[#0c0c0f] text-zinc-100 flex flex-col lg:flex-row overflow-x-hidden">
@@ -660,7 +946,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && studioPanelMode === 'default';
             return (
@@ -760,7 +1046,7 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const active = activeSection === item.id;
               return (
@@ -853,6 +1139,13 @@ export default function App() {
                   onChange={updateProject}
                   onPrevStep={() => setStudioPanelMode('default')}
                   onDownloadSaved={(item) => setDownloads((prev) => [item, ...prev])}
+                  onExportDownloaded={() =>
+                    handleRecordLearningEvent({
+                      project,
+                      eventType: 'downloaded',
+                      source: 'mp4-export',
+                    })
+                  }
                 />
               ) : studioPanelMode === 'timeline' ? (
                 <Step7VideoEditor
@@ -871,6 +1164,9 @@ export default function App() {
                   project={project}
                   onUpdateProject={updateProject}
                   preferences={creativePrefs}
+                  individualMemory={individualMemory}
+                  globalIntelligence={globalIntelligence}
+                  onRecordLearningEvent={handleRecordLearningEvent}
                   onJumpToExport={() => setStudioPanelMode('export')}
                   onOpenMusic={() => handleNavigate('music')}
                   onOpenVoice={() => handleNavigate('voice')}
@@ -884,7 +1180,10 @@ export default function App() {
                   project={project}
                   onUpdateProject={updateProject}
                   preferences={creativePrefs}
+                  individualMemory={individualMemory}
+                  globalIntelligence={globalIntelligence}
                   onApproveProposal={handleApproveProposal}
+                  onRecordLearningEvent={handleRecordLearningEvent}
                   history={assistantHistory}
                   onHistoryChange={handleHistoryChange}
                   onSubmitFeedback={handleSubmitFeedback}
@@ -933,6 +1232,7 @@ export default function App() {
               ) : activeSection === 'learning' ? (
                 <LearningPreferencesSection
                   preferences={creativePrefs}
+                  individualMemory={individualMemory}
                   feedbackList={feedbackList}
                   signedInEmail={firebaseUser?.email || null}
                   syncState={prefsSyncState}
@@ -944,6 +1244,14 @@ export default function App() {
                   onDeleteFeedback={handleDeleteFeedback}
                   onSyncCloud={handleSyncCreativePrefsCloud}
                   onImportPreferences={handleImportCreativePreferences}
+                />
+              ) : activeSection === 'owner-dashboard' ? (
+                <OwnerLearningDashboardSection
+                  ownerEmail={firebaseUser?.email || null}
+                  emailVerified={Boolean(firebaseUser?.emailVerified)}
+                  globalIntelligence={globalIntelligence}
+                  onRefreshFromCloud={handleRefreshGlobalCloud}
+                  onPublishOwnerSnapshot={handlePublishOwnerSnapshot}
                 />
               ) : activeSection === 'account' ? (
                 <AccountSettingsSection
@@ -1160,12 +1468,15 @@ export default function App() {
       <FloatingAiAssistantBot
         project={project}
         preferences={creativePrefs}
+        individualMemory={individualMemory}
+        globalIntelligence={globalIntelligence}
         history={assistantHistory}
         syncReasons={syncReasons}
         isBusy={isSyncingDirector}
         onUpdateProject={updateProject}
         onHistoryChange={handleHistoryChange}
         onApproveProposal={handleApproveProposal}
+        onRecordLearningEvent={handleRecordLearningEvent}
         onAutoCreate={handleRunCombinedSync}
         onSyncMusic={handleRunCombinedSync}
       />

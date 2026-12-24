@@ -14,6 +14,7 @@ import type {
   CreativePreferenceEntry,
   CreativePreferencesState,
   HindiSubtitleFont,
+  IndividualCreativeMemory,
   SlideTransition,
   TextAlignment,
   TextAnimationStyle,
@@ -22,13 +23,19 @@ import type {
 } from '../../types/reel';
 import {
   HINDI_FONT_OPTIONS,
+  REEL_TEMPLATES,
   TEXT_ANIMATION_OPTIONS,
 } from '../../lib/creativeDirector';
+import {
+  getCommonlyRejectedEffects,
+  getTopTemplateRanking,
+} from '../../lib/learningEngine';
 
 export type SyncBadgeState = 'local-only' | 'unsynced' | 'syncing' | 'synced' | 'error';
 
 interface LearningPreferencesSectionProps {
   preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
   feedbackList: UserFeedbackItem[];
   signedInEmail: string | null;
   syncState: SyncBadgeState;
@@ -211,6 +218,7 @@ function validateImportedPayload(
 
 export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProps> = ({
   preferences,
+  individualMemory,
   feedbackList,
   signedInEmail,
   syncState,
@@ -233,6 +241,13 @@ export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProp
     feedback: UserFeedbackItem[];
     summary: string;
   } | null>(null);
+
+  const personalTopTemplates = individualMemory
+    ? getTopTemplateRanking(individualMemory.templatePerformance).slice(0, 3)
+    : [];
+  const personalAvoidEffects = individualMemory
+    ? getCommonlyRejectedEffects(individualMemory.effectPerformance).slice(0, 3)
+    : [];
 
   const handleExportJson = () => {
     const payload = {
@@ -410,24 +425,24 @@ export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProp
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300/20 bg-[#161024] hover:bg-violet-500/15 text-xs text-zinc-200 cursor-pointer"
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-xs text-zinc-200 cursor-pointer"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <Upload className="w-3.5 h-3.5 text-amber-400" />
             <span>Import JSON</span>
           </button>
           <button
             type="button"
             onClick={handleExportJson}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300/20 bg-[#161024] hover:bg-violet-500/15 text-xs text-zinc-200 cursor-pointer"
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-xs text-zinc-200 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-amber-400" />
             <span>Export JSON</span>
           </button>
           <button
             type="button"
             disabled={syncing || !signedInEmail}
             onClick={handleCloudSync}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-xs font-bold text-zinc-950 cursor-pointer disabled:opacity-50"
           >
             {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
             <span>{syncing ? 'Syncing...' : 'Sync to Account'}</span>
@@ -497,12 +512,12 @@ export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProp
       )}
 
       {/* Apply Saved Creative Defaults Toggle */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-[#120d1d] border border-violet-300/15 flex flex-wrap items-center justify-between gap-4">
+      <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-white/10 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="text-sm font-semibold text-white">Apply Saved Creative Defaults</div>
           <p className="text-xs text-zinc-400 mt-0.5">
             {preferences.learningEnabled
-              ? 'Active: new Shayari reels and scene plans automatically apply your saved font, colors, animation, and audio balance.'
+              ? 'Active: new Shayari reels and scene plans automatically apply your saved defaults and learned creative patterns.'
               : 'Paused: your saved defaults below are preserved, but new reels will use emotion presets instead until you re-enable this.'}
           </p>
         </div>
@@ -514,7 +529,7 @@ export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProp
             setBanner({
               kind: 'info',
               text: nextState
-                ? 'Creative defaults enabled locally. Click "Sync to Account" to save to your Firebase account.'
+                ? 'Creative defaults & adaptive memory enabled locally. Click "Sync to Account" to save to your Firebase account.'
                 : 'Memory paused locally. Click "Sync to Account" to save this status to your Firebase account.',
             });
           }}
@@ -528,8 +543,76 @@ export const LearningPreferencesSection: React.FC<LearningPreferencesSectionProp
         </button>
       </div>
 
+      {/* Automatic Personal Creative Memory Summary */}
+      {individualMemory && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-amber-400/20 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-amber-300">
+                Your Personal Learned Creative Memory
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Isolated strictly to your account ({individualMemory.totalEvents} recorded creative
+                events · {individualMemory.creativeRules.length} learned rules).
+              </p>
+            </div>
+            <span className="text-[10px] font-mono-num text-zinc-400">
+              {individualMemory.assistantVersion}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-[#0c0c10] border border-white/8 space-y-1">
+              <div className="text-[11px] font-semibold text-zinc-300">Top Personal Templates</div>
+              {personalTopTemplates.length === 0 ? (
+                <p className="text-[11px] text-zinc-500">Create &amp; save reels to learn favorites.</p>
+              ) : (
+                personalTopTemplates.map((t) => (
+                  <div key={t.templateId} className="text-[11px] text-zinc-200 flex justify-between">
+                    <span className="truncate">{t.name}</span>
+                    <span className="text-amber-300 font-mono-num">{Math.round(t.confidence * 100)}%</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#0c0c10] border border-white/8 space-y-1">
+              <div className="text-[11px] font-semibold text-zinc-300">Learned Mood Rules</div>
+              {individualMemory.creativeRules.length === 0 ? (
+                <p className="text-[11px] text-zinc-500">Need 2+ consistent sessions per mood.</p>
+              ) : (
+                individualMemory.creativeRules.slice(0, 3).map((r) => {
+                  const tplName =
+                    REEL_TEMPLATES.find((t) => t.id === r.recommendedTemplateId)?.name ||
+                    r.recommendedTemplateId;
+                  return (
+                    <div key={r.id} className="text-[11px] text-zinc-200 capitalize truncate">
+                      {r.emotion} → <span className="text-amber-300">{tplName}</span> ({Math.round(r.confidence * 100)}%)
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#0c0c10] border border-white/8 space-y-1">
+              <div className="text-[11px] font-semibold text-zinc-300">Voice &amp; Avoided Effects</div>
+              <p className="text-[11px] text-zinc-400">
+                {individualMemory.voiceTimingLessons.sampleCount > 0
+                  ? `Voice offset ${individualMemory.voiceTimingLessons.avgStartOffsetSec}s · ${individualMemory.voiceTimingLessons.preferredMusicVolumeWithVoice}% ducked music`
+                  : 'Upload voice narration to learn timing defaults.'}
+              </p>
+              {personalAvoidEffects.length > 0 && (
+                <p className="text-[10px] text-rose-300">
+                  Skipping removed: {personalAvoidEffects.map((e) => e.label).join(', ')}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Editable Style Defaults */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-[#120d1d] border border-violet-300/15 space-y-4">
+      <div className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-white/10 space-y-4">
         <h2 className="text-sm font-semibold text-white">Saved Default Settings</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <label className="space-y-1.5">

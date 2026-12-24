@@ -12,6 +12,9 @@ import {
 import type {
   AssistantChatMessage,
   CreativePreferencesState,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  LearningEventType,
   PendingPreferenceProposal,
   ReelEmotion,
   ReelProject,
@@ -24,16 +27,26 @@ import {
   getTransparentDirectorSummary,
   processCreativeAssistantCommand,
 } from '../lib/assistantEngine';
+import { resolveMemoryAwareDirectorRecommendations } from '../lib/learningEngine';
 
 interface FloatingAiAssistantBotProps {
   project: ReelProject;
   preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
   history: AssistantChatMessage[];
   syncReasons?: string[];
   isBusy?: boolean;
   onUpdateProject: (updater: (prev: ReelProject) => ReelProject) => void;
   onHistoryChange: (messages: AssistantChatMessage[]) => void;
   onApproveProposal: (proposal: PendingPreferenceProposal) => void;
+  onRecordLearningEvent?: (params: {
+    project: ReelProject;
+    eventType: LearningEventType;
+    removedEffects?: string[];
+    addedEffects?: string[];
+    source: string;
+  }) => void;
   onAutoCreate: () => Promise<void> | void;
   onSyncMusic: () => Promise<void> | void;
 }
@@ -155,12 +168,15 @@ const AnimatedBotAvatar: React.FC<{
 export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   project,
   preferences,
+  individualMemory,
+  globalIntelligence,
   history,
   syncReasons,
   isBusy,
   onUpdateProject,
   onHistoryChange,
   onApproveProposal,
+  onRecordLearningEvent,
   onAutoCreate,
   onSyncMusic,
 }) => {
@@ -171,6 +187,18 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
 
   const summary = useMemo(() => getTransparentDirectorSummary(project), [project]);
+  const memoryRec = useMemo(
+    () =>
+      resolveMemoryAwareDirectorRecommendations({
+        shayariText: project.shayariText,
+        explicitEmotion: summary.detectedEmotion,
+        explicitTemplateId: project.reelTemplate,
+        learningEnabled: preferences.learningEnabled,
+        individualMemory,
+        globalIntelligence,
+      }),
+    [project.shayariText, project.reelTemplate, summary.detectedEmotion, preferences.learningEnabled, individualMemory, globalIntelligence]
+  );
   const currentEmotion = summary.detectedEmotion;
 
   const flashBotFeedback = (msg: string) => {
@@ -180,23 +208,34 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
 
   const handleImproveEffects = () => {
     const preset = EMOTION_PRESETS[currentEmotion] || EMOTION_PRESETS.romantic;
-    onUpdateProject((prev) => ({
-      ...prev,
-      effectIntensity: Math.min(96, Math.max(78, (prev.effectIntensity ?? 75) + 12)),
-      particleType: prev.particleType === 'none' ? preset.particleType : prev.particleType,
+    const nextProject: ReelProject = {
+      ...project,
+      effectIntensity: Math.min(96, Math.max(78, (project.effectIntensity ?? 75) + 12)),
+      particleType: project.particleType === 'none' ? preset.particleType : project.particleType,
       visualEffects: {
         lightSweep: true,
         glowBreathing: true,
-        lensFlare: prev.visualEffects?.lensFlare ?? (currentEmotion === 'hope' || currentEmotion === 'motivation'),
-        lightRays: prev.visualEffects?.lightRays ?? (currentEmotion === 'spiritual' || currentEmotion === 'romantic'),
-        textReflection: prev.visualEffects?.textReflection ?? false,
+        lensFlare:
+          project.visualEffects?.lensFlare ??
+          (currentEmotion === 'hope' || currentEmotion === 'motivation'),
+        lightRays:
+          project.visualEffects?.lightRays ??
+          (currentEmotion === 'spiritual' || currentEmotion === 'romantic'),
+        textReflection: project.visualEffects?.textReflection ?? false,
       },
       subtitleStyle: {
-        ...prev.subtitleStyle,
-        glowColor: prev.subtitleStyle.glowColor || preset.glowColor,
-        highlightColor: prev.subtitleStyle.highlightColor || preset.highlightColor,
+        ...project.subtitleStyle,
+        glowColor: project.subtitleStyle.glowColor || preset.glowColor,
+        highlightColor: project.subtitleStyle.highlightColor || preset.highlightColor,
       },
-    }));
+    };
+    onUpdateProject(() => nextProject);
+    onRecordLearningEvent?.({
+      project: nextProject,
+      eventType: 'ai_suggestion_accepted',
+      addedEffects: ['vfx:lightSweep', 'vfx:glowBreathing'],
+      source: 'FloatingBot-ImproveEffects',
+    });
     flashBotFeedback('Enhanced glow breathing, light sweep & particles cleanly.');
   };
 
@@ -223,8 +262,15 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   };
 
   const handleResetSuggestions = () => {
-    onUpdateProject((prev) => ({
-      ...prev,
+    const removed: string[] = [];
+    if (project.visualEffects?.lightSweep) removed.push('vfx:lightSweep');
+    if (project.visualEffects?.lensFlare) removed.push('vfx:lensFlare');
+    if (project.visualEffects?.lightRays) removed.push('vfx:lightRays');
+    if (project.visualEffects?.glowBreathing) removed.push('vfx:glowBreathing');
+    if (project.visualEffects?.textReflection) removed.push('vfx:textReflection');
+
+    const nextProject: ReelProject = {
+      ...project,
       reelTemplate: 'ai-auto',
       effectIntensity: 75,
       visualEffects: {
@@ -234,7 +280,14 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
         lightRays: false,
         glowBreathing: false,
       },
-    }));
+    };
+    onUpdateProject(() => nextProject);
+    onRecordLearningEvent?.({
+      project: nextProject,
+      eventType: 'ai_suggestion_rejected',
+      removedEffects: removed,
+      source: 'FloatingBot-ResetSuggestions',
+    });
     flashBotFeedback('Reset visual overrides back to AI Auto defaults.');
   };
 
@@ -329,7 +382,10 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
                 {summary.lighting} · {summary.animation} · {summary.particleType}
               </div>
               <ul className="space-y-0.5 pt-1 border-t border-white/8 text-[10px] text-zinc-300">
-                {(syncReasons && syncReasons.length > 0 ? syncReasons : summary.reasons)
+                {(syncReasons && syncReasons.length > 0
+                  ? syncReasons
+                  : [...memoryRec.explanations, ...summary.reasons]
+                )
                   .slice(0, 3)
                   .map((r, i) => (
                     <li key={i} className="leading-snug">
@@ -449,6 +505,11 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
                                   onClick={() => {
                                     onApproveProposal(prop);
                                     setApprovedIds((p) => ({ ...p, [prop.id]: true }));
+                                    onRecordLearningEvent?.({
+                                      project,
+                                      eventType: 'ai_suggestion_accepted',
+                                      source: 'FloatingBot-ApproveProposal',
+                                    });
                                   }}
                                   className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-semibold text-[10px] cursor-pointer"
                                 >
@@ -456,7 +517,14 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setDismissedIds((p) => ({ ...p, [prop.id]: true }))}
+                                  onClick={() => {
+                                    setDismissedIds((p) => ({ ...p, [prop.id]: true }));
+                                    onRecordLearningEvent?.({
+                                      project,
+                                      eventType: 'ai_suggestion_rejected',
+                                      source: 'FloatingBot-DismissProposal',
+                                    });
+                                  }}
                                   className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
                                 >
                                   <X className="w-3 h-3" />

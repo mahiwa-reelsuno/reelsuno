@@ -17,23 +17,62 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getFirestore,
   limit,
   orderBy,
   query,
+  runTransaction,
   setDoc,
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import type {
   CreativePreferencesState,
   FavoriteShayariItem,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  LearningSessionEvent,
   ReelProject,
   SavedAudioItem,
   SavedMusicTrackItem,
   UserFeedbackItem,
   UserProfileRecord,
 } from '../types/reel';
+import {
+  ASSISTANT_RULE_VERSION,
+  applyLearningEventToGlobalIntelligence,
+  createDefaultGlobalIntelligence,
+  isVerifiedOwnerAccount,
+  validateAndNormalizeGlobalIntelligence,
+  validateAndNormalizeIndividualMemory,
+} from './learningEngine';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
 
 export const REELSUNO_FIREBASE_DEFAULTS = {
   projectId: 'reelsuno-e37d8',
@@ -76,6 +115,46 @@ export function getConfiguredFirebaseProjectId(): string | null {
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let connectionTested = false;
+
+function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const authUser = authInstance?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: authUser?.uid,
+      email: authUser?.email,
+      emailVerified: authUser?.emailVerified,
+      isAnonymous: authUser?.isAnonymous,
+      tenantId: authUser?.tenantId,
+      providerInfo:
+        authUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testFirestoreConnectionOnBoot(db: Firestore): Promise<void> {
+  if (connectionTested) return;
+  connectionTested = true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
 
 function ensureFirebaseServices(): { auth: Auth; db: Firestore } | null {
   if (!isStandaloneFirebaseConfigured()) return null;
@@ -83,6 +162,7 @@ function ensureFirebaseServices(): { auth: Auth; db: Firestore } | null {
     appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseEnvConfig);
     authInstance = getAuth(appInstance);
     dbInstance = getFirestore(appInstance);
+    void testFirestoreConnectionOnBoot(dbInstance);
   }
   return authInstance && dbInstance ? { auth: authInstance, db: dbInstance } : null;
 }
@@ -606,3 +686,226 @@ export async function verifyFirebaseConnectivity(uid: string): Promise<{
       : 'Storage bucket not configured.',
   };
 }
+
+// ── Self-Learning Individual & Global Firestore Memory ──
+
+export async function fetchIndividualCreativeMemoryFromCloud(
+  uid: string
+): Promise<IndividualCreativeMemory | null> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    return null;
+  }
+  const path = `users/${uid}/creativeMemory/model`;
+  try {
+    const snap = await getDoc(doc(services.db, 'users', uid, 'creativeMemory', 'model'));
+    if (!snap.exists()) return null;
+    return validateAndNormalizeIndividualMemory(snap.data(), uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function syncIndividualCreativeMemoryToCloud(
+  uid: string,
+  memory: IndividualCreativeMemory,
+  options?: { allowEmptyReset?: boolean }
+): Promise<{ syncedAt: string }> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    throw new Error('Sign in with your ReelSuno account before syncing learning memory.');
+  }
+  const normalized = validateAndNormalizeIndividualMemory(memory, uid);
+  if (normalized.totalEvents === 0 && !options?.allowEmptyReset) {
+    // Refuse silent empty overwrite over valid existing cloud memory
+    const existing = await fetchIndividualCreativeMemoryFromCloud(uid).catch(() => null);
+    if (existing && existing.totalEvents > 0) {
+      return { syncedAt: existing.updatedAt };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const path = `users/${uid}/creativeMemory/model`;
+  try {
+    await setDoc(doc(services.db, 'users', uid, 'creativeMemory', 'model'), {
+      ownerId: uid,
+      uidScope: uid,
+      assistantVersion: normalized.assistantVersion,
+      totalEvents: normalized.totalEvents,
+      creativeRules: normalized.creativeRules.slice(0, 24),
+      templatePerformance: normalized.templatePerformance,
+      effectPerformance: normalized.effectPerformance,
+      musicPreferences: normalized.musicPreferences,
+      emotionMapping: normalized.emotionMapping,
+      textAnimationRules: normalized.textAnimationRules,
+      voiceTimingLessons: normalized.voiceTimingLessons,
+      moodCounts: normalized.moodCounts,
+      improvementRequestCounts: normalized.improvementRequestCounts,
+      recentEvents: normalized.recentEvents.slice(0, 30),
+      learningHistory: normalized.learningHistory.slice(0, 40),
+      updatedAt: now,
+    });
+    return { syncedAt: now };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function recordSanitizedLearningEventToCloud(
+  uid: string,
+  event: LearningSessionEvent
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  const safeId = (event.id || `le-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  if (!safeId) return;
+  const path = `users/${uid}/learningEvents/${safeId}`;
+  try {
+    await setDoc(doc(services.db, 'users', uid, 'learningEvents', safeId), {
+      id: safeId,
+      ownerId: uid,
+      sessionId: event.sessionId.slice(0, 64),
+      eventType: event.eventType,
+      templateId: event.templateId.slice(0, 50),
+      emotion: event.emotion,
+      appliedEffects: event.appliedEffects.slice(0, 16),
+      removedEffects: event.removedEffects.slice(0, 12),
+      addedEffects: event.addedEffects.slice(0, 12),
+      musicCategory: event.musicCategory,
+      musicVolume: event.musicVolume,
+      hasVoice: event.hasVoice,
+      voiceStartOffsetSec: event.voiceStartOffsetSec,
+      voiceVolume: event.voiceVolume,
+      animationStyle: event.animationStyle,
+      kineticMotionsUsed: event.kineticMotionsUsed.slice(0, 14),
+      transition: event.transition,
+      duration: event.duration,
+      regeneratedCount: event.regeneratedCount,
+      ...(event.explicitRating ? { explicitRating: event.explicitRating } : {}),
+      ...(event.feedbackTags ? { feedbackTags: event.feedbackTags.slice(0, 10) } : {}),
+      source: event.source.slice(0, 48),
+      assistantVersion: event.assistantVersion.slice(0, 40),
+      createdAt: event.createdAt.slice(0, 64),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchGlobalCreativeIntelligenceFromCloud(): Promise<GlobalCreativeIntelligence | null> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser) return null;
+  const path = 'globalCreativeMemory/aggregate';
+  try {
+    const snap = await getDoc(doc(services.db, 'globalCreativeMemory', 'aggregate'));
+    if (!snap.exists()) return createDefaultGlobalIntelligence();
+    return validateAndNormalizeGlobalIntelligence(snap.data());
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function flushSanitizedEventsToGlobalIntelligenceCloud(
+  uid: string,
+  events: LearningSessionEvent[]
+): Promise<GlobalCreativeIntelligence | null> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    return null;
+  }
+  const batch = events.slice(0, 15);
+  if (batch.length === 0) return null;
+
+  const globalRef = doc(services.db, 'globalCreativeMemory', 'aggregate');
+  const contribRef = doc(services.db, 'globalContributions', uid);
+  const path = 'globalCreativeMemory/aggregate';
+
+  try {
+    const updated = await runTransaction(services.db, async (tx) => {
+      const [globalSnap, contribSnap] = await Promise.all([
+        tx.get(globalRef),
+        tx.get(contribRef),
+      ]);
+
+      const currentGlobal = globalSnap.exists()
+        ? validateAndNormalizeGlobalIntelligence(globalSnap.data())
+        : createDefaultGlobalIntelligence();
+
+      const isNewContributor = !contribSnap.exists();
+      let nextGlobal = currentGlobal;
+      for (let i = 0; i < batch.length; i += 1) {
+        nextGlobal = applyLearningEventToGlobalIntelligence(nextGlobal, batch[i], {
+          isNewContributor: i === 0 && isNewContributor,
+        });
+      }
+
+      const prevContributed = contribSnap.exists()
+        ? Number(contribSnap.data()?.contributedEvents || 0)
+        : 0;
+
+      const now = new Date().toISOString();
+      tx.set(globalRef, {
+        id: 'aggregate',
+        assistantVersion: nextGlobal.assistantVersion,
+        totalEvents: nextGlobal.totalEvents,
+        contributorCount: nextGlobal.contributorCount,
+        minSampleThreshold: nextGlobal.minSampleThreshold,
+        minConfidenceThreshold: nextGlobal.minConfidenceThreshold,
+        creativeRules: nextGlobal.creativeRules.slice(0, 24),
+        templatePerformance: nextGlobal.templatePerformance,
+        effectPerformance: nextGlobal.effectPerformance,
+        musicPreferences: nextGlobal.musicPreferences,
+        emotionMapping: nextGlobal.emotionMapping,
+        textAnimationRules: nextGlobal.textAnimationRules,
+        voiceTimingLessons: nextGlobal.voiceTimingLessons,
+        moodCounts: nextGlobal.moodCounts,
+        improvementRequestCounts: nextGlobal.improvementRequestCounts,
+        detectedProblems: nextGlobal.detectedProblems.slice(0, 6),
+        suggestedAdditions: nextGlobal.suggestedAdditions.slice(0, 6),
+        learningHistory: nextGlobal.learningHistory.slice(0, 40),
+        source: nextGlobal.source || 'reelsuno-aggregate',
+        updatedAt: now,
+      });
+
+      tx.set(contribRef, {
+        ownerId: uid,
+        contributedEvents: prevContributed + batch.length,
+        assistantVersion: ASSISTANT_RULE_VERSION,
+        lastContributedAt: now,
+      });
+
+      return nextGlobal;
+    });
+
+    return updated;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function publishOwnerDashboardSnapshotCloud(
+  globalMem: GlobalCreativeIntelligence
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  const user = services?.auth.currentUser;
+  if (!services || !user || !isVerifiedOwnerAccount(user.email, user.emailVerified)) {
+    throw new Error('Owner verification required to update ownerDashboard.');
+  }
+  const path = 'ownerDashboard/summary';
+  const now = new Date().toISOString();
+  try {
+    await setDoc(doc(services.db, 'ownerDashboard', 'summary'), {
+      assistantVersion: globalMem.assistantVersion,
+      totalEvents: globalMem.totalEvents,
+      contributorCount: globalMem.contributorCount,
+      topTemplatesCount: Object.keys(globalMem.templatePerformance).length,
+      promotedRuleCount: globalMem.creativeRules.length,
+      detectedProblemsCount: globalMem.detectedProblems.length,
+      suggestedAdditionsCount: globalMem.suggestedAdditions.length,
+      updatedAt: now,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+

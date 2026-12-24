@@ -2,6 +2,9 @@ import type {
   AssistantChatMessage,
   CreativePreferencesState,
   FavoriteShayariItem,
+  GlobalCreativeIntelligence,
+  IndividualCreativeMemory,
+  LearningSessionEvent,
   ReelProject,
   RenderedDownloadItem,
   SavedAudioItem,
@@ -10,9 +13,15 @@ import type {
   UserFeedbackItem,
 } from '../types/reel';
 import { createDefaultCreativePreferences } from './assistantEngine';
+import {
+  createDefaultGlobalIntelligence,
+  createDefaultIndividualMemory,
+  validateAndNormalizeGlobalIntelligence,
+  validateAndNormalizeIndividualMemory,
+} from './learningEngine';
 
 const DB_NAME = 'reelsuno_studio_db_v2';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_PROJECTS = 'projects';
 const STORE_DOWNLOADS = 'downloads';
 const STORE_AUDIO = 'savedAudio';
@@ -21,6 +30,8 @@ const STORE_CREATIVE_PREFS = 'creativePreferences';
 const STORE_ASSISTANT_HISTORY = 'assistantHistory';
 const STORE_FEEDBACK = 'userFeedback';
 const STORE_SAVED_MUSIC = 'savedMusicLibrary';
+const STORE_LEARNING_MODELS = 'learningModels';
+const STORE_PENDING_LEARNING = 'pendingLearningQueue';
 const PREFS_KEY = 'reelsuno_preferences_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -37,6 +48,8 @@ function openDatabase(): Promise<IDBDatabase> {
         STORE_ASSISTANT_HISTORY,
         STORE_FEEDBACK,
         STORE_SAVED_MUSIC,
+        STORE_LEARNING_MODELS,
+        STORE_PENDING_LEARNING,
       ]) {
         if (!db.objectStoreNames.contains(name)) {
           db.createObjectStore(name, { keyPath: 'id' });
@@ -366,3 +379,116 @@ export function formatBytes(bytes: number): string {
   const kb = bytes / 1024;
   return `${kb.toFixed(1)} KB`;
 }
+
+// ── Self-Learning Creative Memory (UID-scoped Local + Offline Fallback) ──
+export async function loadIndividualCreativeMemoryLocal(
+  uid?: string | null
+): Promise<IndividualCreativeMemory> {
+  const scope = scopedKey(uid, 'creativeModel');
+  try {
+    const db = await openDatabase();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_LEARNING_MODELS, 'readonly');
+      const req = tx.objectStore(STORE_LEARNING_MODELS).get(scope);
+      req.onsuccess = () => {
+        db.close();
+        const found = req.result as (IndividualCreativeMemory & { id: string }) | undefined;
+        if (!found) {
+          resolve(createDefaultIndividualMemory(uid || 'guest'));
+          return;
+        }
+        resolve(validateAndNormalizeIndividualMemory(found, uid || 'guest'));
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(createDefaultIndividualMemory(uid || 'guest'));
+      };
+    });
+  } catch {
+    return createDefaultIndividualMemory(uid || 'guest');
+  }
+}
+
+export async function saveIndividualCreativeMemoryLocal(
+  memory: IndividualCreativeMemory,
+  uid?: string | null
+): Promise<void> {
+  const normalized = validateAndNormalizeIndividualMemory(memory, uid || 'guest');
+  await putRecord(STORE_LEARNING_MODELS, {
+    ...normalized,
+    id: scopedKey(uid, 'creativeModel'),
+  });
+}
+
+export async function loadGlobalIntelligenceCacheLocal(): Promise<GlobalCreativeIntelligence> {
+  try {
+    const db = await openDatabase();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_LEARNING_MODELS, 'readonly');
+      const req = tx.objectStore(STORE_LEARNING_MODELS).get('global:aggregate');
+      req.onsuccess = () => {
+        db.close();
+        const found = req.result as (GlobalCreativeIntelligence & { id: string }) | undefined;
+        if (!found) {
+          resolve(createDefaultGlobalIntelligence());
+          return;
+        }
+        resolve(validateAndNormalizeGlobalIntelligence(found));
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(createDefaultGlobalIntelligence());
+      };
+    });
+  } catch {
+    return createDefaultGlobalIntelligence();
+  }
+}
+
+export async function saveGlobalIntelligenceCacheLocal(
+  globalMem: GlobalCreativeIntelligence
+): Promise<void> {
+  const normalized = validateAndNormalizeGlobalIntelligence(globalMem);
+  await putRecord(STORE_LEARNING_MODELS, {
+    ...normalized,
+    id: 'global:aggregate',
+  });
+}
+
+export interface QueuedLearningRecord {
+  id: string;
+  uidScope: string;
+  event: LearningSessionEvent;
+  queuedAt: string;
+}
+
+export async function enqueuePendingLearningEventLocal(
+  event: LearningSessionEvent,
+  uid?: string | null
+): Promise<void> {
+  await putRecord(STORE_PENDING_LEARNING, {
+    id: event.id,
+    uidScope: uid || 'guest',
+    event,
+    queuedAt: new Date().toISOString(),
+  });
+}
+
+export async function listPendingLearningEventsLocal(
+  uid: string
+): Promise<QueuedLearningRecord[]> {
+  try {
+    const all = await getAllRecords<QueuedLearningRecord>(STORE_PENDING_LEARNING);
+    return all
+      .filter((item) => item.uidScope === uid)
+      .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt))
+      .slice(0, 25);
+  } catch {
+    return [];
+  }
+}
+
+export async function removePendingLearningEventLocal(eventId: string): Promise<void> {
+  await deleteRecord(STORE_PENDING_LEARNING, eventId).catch(() => undefined);
+}
+

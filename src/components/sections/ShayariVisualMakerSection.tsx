@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 import type {
   CreativePreferencesState,
+  GlobalCreativeIntelligence,
   HindiSubtitleFont,
+  IndividualCreativeMemory,
+  LearningEventType,
   ParticleKind,
   ReelEmotion,
   ReelProject,
@@ -43,12 +46,22 @@ import {
   scenePlanToSubtitleCues,
 } from '../../lib/creativeDirector';
 import { buildKineticTypographyPlan } from '../../lib/kineticDirector';
+import { resolveMemoryAwareDirectorRecommendations } from '../../lib/learningEngine';
 import { ORIGINAL_STARTER_SHAYARI, SHAYARI_THEMES } from '../../lib/sampleTemplates';
 
 interface ShayariVisualMakerSectionProps {
   project: ReelProject;
   onUpdateProject: (updater: (prev: ReelProject) => ReelProject) => void;
   preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
+  onRecordLearningEvent?: (params: {
+    project: ReelProject;
+    eventType: LearningEventType;
+    removedEffects?: string[];
+    addedEffects?: string[];
+    source: string;
+  }) => void;
   onJumpToExport: () => void;
   onOpenMusic: () => void;
   onOpenVoice: () => void;
@@ -62,6 +75,9 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
   project,
   onUpdateProject,
   preferences,
+  individualMemory,
+  globalIntelligence,
+  onRecordLearningEvent,
   onJumpToExport,
   onOpenMusic,
   onOpenVoice,
@@ -106,7 +122,7 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
 
     const dur = opts?.overrideDuration ?? project.duration;
     const activeMoodChoice = opts?.overrideMood ?? moodMode;
-    const chosenTplChoice = opts?.overrideTemplate ?? selectedTemplate;
+    const requestedTplChoice = opts?.overrideTemplate ?? selectedTemplate;
 
     const detected = detectEmotionFromText(
       text,
@@ -115,7 +131,38 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
     const chosenEmotion: ReelEmotion =
       activeMoodChoice === 'auto' ? detected.emotion : activeMoodChoice;
     const emotionPreset = EMOTION_PRESETS[chosenEmotion] || EMOTION_PRESETS.romantic;
+
+    // Consult Individual + Global learned memory before creating the reel
+    const memoryRec = resolveMemoryAwareDirectorRecommendations({
+      shayariText: text,
+      explicitEmotion: chosenEmotion,
+      explicitTemplateId: requestedTplChoice,
+      learningEnabled: preferences.learningEnabled,
+      individualMemory,
+      globalIntelligence,
+    });
+
+    const chosenTplChoice: ReelTemplateId =
+      requestedTplChoice === 'ai-auto' && memoryRec.recommendedTemplateId
+        ? memoryRec.recommendedTemplateId
+        : requestedTplChoice;
     const templateDef = getBuiltInTemplateById(chosenTplChoice, chosenEmotion);
+
+    const chosenParticle =
+      memoryRec.recommendedParticle &&
+      !memoryRec.avoidEffects.includes(`particle:${memoryRec.recommendedParticle}`)
+        ? memoryRec.recommendedParticle
+        : memoryRec.avoidEffects.includes(`particle:${templateDef.particleType}`)
+          ? emotionPreset.particleType
+          : templateDef.particleType;
+
+    const chosenAnimation =
+      memoryRec.recommendedAnimation &&
+      !memoryRec.avoidEffects.includes(`anim:${memoryRec.recommendedAnimation}`)
+        ? memoryRec.recommendedAnimation
+        : preferences.learningEnabled
+          ? preferences.preferredAnimation
+          : emotionPreset.animation;
 
     const scenes = buildRuleBasedScenePlan({
       shayariText: text,
@@ -138,12 +185,27 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
       speakingWpm: project.voiceover.speakingWpm,
     });
 
-    onUpdateProject((prev) => {
-      const hasUserMedia = prev.slides.some(
+    const wasAlreadyGenerated =
+      Boolean(project.kineticPlan && project.kineticPlan.length > 0) && !project.isDemo;
+
+    const mergedVisualEffects = {
+      ...(project.visualEffects || {}),
+      ...(memoryRec.recommendedVisualEffects || {}),
+    };
+    for (const avoided of memoryRec.avoidEffects) {
+      if (avoided === 'vfx:lightSweep') mergedVisualEffects.lightSweep = false;
+      if (avoided === 'vfx:textReflection') mergedVisualEffects.textReflection = false;
+      if (avoided === 'vfx:lensFlare') mergedVisualEffects.lensFlare = false;
+      if (avoided === 'vfx:lightRays') mergedVisualEffects.lightRays = false;
+      if (avoided === 'vfx:glowBreathing') mergedVisualEffects.glowBreathing = false;
+    }
+
+    const updatedSnapshot: ReelProject = (() => {
+      const hasUserMedia = project.slides.some(
         (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
       );
 
-      let nextSlides = prev.slides;
+      let nextSlides = project.slides;
       if (!hasUserMedia) {
         const slide: ReelSlide = {
           id: `tpl-${templateDef.id}`,
@@ -157,37 +219,44 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
           panY: 0,
           fitMode: 'cover',
           effect: 'zoom-in',
-          transition: templateDef.transition,
+          transition: memoryRec.recommendedTransition || templateDef.transition,
         };
         nextSlides = [slide];
       }
 
       return {
-        ...prev,
+        ...project,
         isDemo: false,
+        shayariText: text,
         duration: dur,
         emotion: chosenEmotion,
         reelTemplate: chosenTplChoice,
         effectIntensity: templateDef.effectIntensity,
-        particleType: templateDef.particleType,
+        particleType: chosenParticle,
+        globalTransition: memoryRec.recommendedTransition || templateDef.transition,
+        visualEffects: mergedVisualEffects,
         slides: nextSlides,
         scenePlan: scenes,
         kineticPlan,
         subtitles: cues,
         music: {
-          ...prev.music,
+          ...project.music,
+          category:
+            project.music.source === 'library' && memoryRec.recommendedMusicCategory
+              ? memoryRec.recommendedMusicCategory
+              : project.music.category,
           volume: preferences.learningEnabled
             ? preferences.preferredMusicVolume
-            : emotionPreset.suggestedMusicVolume,
+            : memoryRec.recommendedMusicVolume ?? emotionPreset.suggestedMusicVolume,
         },
         subtitleStyle: {
-          ...prev.subtitleStyle,
+          ...project.subtitleStyle,
           fontFamily: preferences.learningEnabled
             ? preferences.preferredFont
             : templateDef.fontFamily,
           fontSize: preferences.learningEnabled
             ? preferences.preferredFontSize
-            : prev.subtitleStyle.fontSize,
+            : project.subtitleStyle.fontSize,
           textAlign: preferences.preferredTextAlign,
           textColor:
             preferences.learningEnabled && preferences.preferredTextColor !== '#FFFFFF'
@@ -199,17 +268,24 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
           glowColor: preferences.learningEnabled
             ? preferences.preferredGlowColor
             : templateDef.glowColor,
-          animation: preferences.learningEnabled
-            ? preferences.preferredAnimation
-            : emotionPreset.animation,
+          animation: chosenAnimation,
           useEmojis: preferences.preferredUseEmojis,
         },
       };
+    })();
+
+    onUpdateProject(() => updatedSnapshot);
+
+    onRecordLearningEvent?.({
+      project: updatedSnapshot,
+      eventType: wasAlreadyGenerated ? 'regenerated' : 'reel_generated',
+      source: 'ShayariVisualMaker',
     });
 
     const moodLabel = `${emotionPreset.label} (${emotionPreset.labelHindi})`;
+    const memReason = memoryRec.explanations[0] ? ` · ${memoryRec.explanations[0]}` : '';
     setCreatedBanner(
-      `रील तैयार है · ${moodLabel} · ${templateDef.name} (${templateDef.nameHindi}) · ${kineticPlan.length} animated lines`
+      `रील तैयार है · ${moodLabel} · ${templateDef.name} (${templateDef.nameHindi}) · ${kineticPlan.length} animated lines${memReason}`
     );
 
     if (opts?.playAfter !== false) {
@@ -1046,15 +1122,25 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
                     <button
                       key={item.key}
                       type="button"
-                      onClick={() =>
-                        onUpdateProject((prev) => ({
-                          ...prev,
+                      onClick={() => {
+                        const currentlyEnabled = Boolean(project.visualEffects?.[item.key]);
+                        const nextEnabled = !currentlyEnabled;
+                        const nextProject: ReelProject = {
+                          ...project,
                           visualEffects: {
-                            ...(prev.visualEffects || {}),
-                            [item.key]: !prev.visualEffects?.[item.key],
+                            ...(project.visualEffects || {}),
+                            [item.key]: nextEnabled,
                           },
-                        }))
-                      }
+                        };
+                        onUpdateProject(() => nextProject);
+                        onRecordLearningEvent?.({
+                          project: nextProject,
+                          eventType: 'manual_edit',
+                          addedEffects: nextEnabled ? [`vfx:${item.key}`] : [],
+                          removedEffects: !nextEnabled ? [`vfx:${item.key}`] : [],
+                          source: 'ShayariVisualMaker-VFX',
+                        });
+                      }}
                       className={`min-h-[34px] px-3 rounded-lg border text-xs font-medium cursor-pointer ${
                         enabled
                           ? 'border-amber-400 bg-amber-500/20 text-amber-200'

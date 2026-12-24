@@ -3,6 +3,18 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // ── Reusable Security Helpers (reelsuno-e37d8) ──
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null && request.auth.uid != null;
     }
@@ -11,8 +23,26 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isReelSunoOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'mahiwa.co@gmail.com';
+    }
+
     function isValidTimestamp(val) {
       return val is string && val.size() > 0 && val.size() <= 64;
+    }
+
+    function hasNoRawContentFields() {
+      return !request.resource.data.keys().hasAny([
+        'shayariText',
+        'email',
+        'note',
+        'audioDataUrl',
+        'imageUrl',
+        'uploadedDataUrl',
+        'slides'
+      ]);
     }
 
     function ownerIdUnchanged(userId) {
@@ -500,6 +530,292 @@ service cloud.firestore {
           !('tags' in request.resource.data)
           || (request.resource.data.tags is list && request.resource.data.tags.size() <= 20)
         );
+    }
+
+    // ── Individual Self-Learning Creative Memory (UID-isolated, zero raw Shayari/media) ──
+    function isValidCreativeMemoryModel(userId, memoryDocId) {
+      return isValidId(memoryDocId)
+        && memoryDocId == 'model'
+        && hasNoSecretFields()
+        && hasNoRawContentFields()
+        && incoming().keys().hasAll(['ownerId', 'uidScope', 'assistantVersion', 'totalEvents', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'uidScope',
+          'assistantVersion',
+          'totalEvents',
+          'creativeRules',
+          'templatePerformance',
+          'effectPerformance',
+          'musicPreferences',
+          'emotionMapping',
+          'textAnimationRules',
+          'voiceTimingLessons',
+          'moodCounts',
+          'improvementRequestCounts',
+          'recentEvents',
+          'learningHistory',
+          'updatedAt'
+        ])
+        && ownerIdUnchanged(userId)
+        && incoming().uidScope == userId
+        && incoming().assistantVersion is string
+        && incoming().assistantVersion.size() > 0
+        && incoming().assistantVersion.size() <= 40
+        && incoming().totalEvents is number
+        && incoming().totalEvents >= 0
+        && incoming().totalEvents <= 10000000
+        && isValidTimestamp(incoming().updatedAt)
+        && (!('creativeRules' in incoming()) || (incoming().creativeRules is list && incoming().creativeRules.size() <= 24))
+        && (!('templatePerformance' in incoming()) || incoming().templatePerformance is map)
+        && (!('effectPerformance' in incoming()) || incoming().effectPerformance is map)
+        && (!('musicPreferences' in incoming()) || incoming().musicPreferences is map)
+        && (!('emotionMapping' in incoming()) || incoming().emotionMapping is map)
+        && (!('textAnimationRules' in incoming()) || incoming().textAnimationRules is map)
+        && (!('voiceTimingLessons' in incoming()) || incoming().voiceTimingLessons is map)
+        && (!('moodCounts' in incoming()) || incoming().moodCounts is map)
+        && (!('improvementRequestCounts' in incoming()) || incoming().improvementRequestCounts is map)
+        && (!('recentEvents' in incoming()) || (incoming().recentEvents is list && incoming().recentEvents.size() <= 30))
+        && (!('learningHistory' in incoming()) || (incoming().learningHistory is list && incoming().learningHistory.size() <= 40));
+    }
+
+    match /users/{userId}/creativeMemory/{memoryDocId} {
+      allow get, delete: if isOwner(userId) && isValidId(memoryDocId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidCreativeMemoryModel(userId, memoryDocId);
+      allow update: if isOwner(userId)
+        && isValidCreativeMemoryModel(userId, memoryDocId)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'assistantVersion',
+          'totalEvents',
+          'creativeRules',
+          'templatePerformance',
+          'effectPerformance',
+          'musicPreferences',
+          'emotionMapping',
+          'textAnimationRules',
+          'voiceTimingLessons',
+          'moodCounts',
+          'improvementRequestCounts',
+          'recentEvents',
+          'learningHistory',
+          'updatedAt'
+        ]);
+    }
+
+    // ── Individual Learning Events (UID-isolated, non-PII) ──
+    function isValidLearningEvent(userId, eventId) {
+      return isValidId(eventId)
+        && hasNoSecretFields()
+        && hasNoRawContentFields()
+        && incoming().keys().hasAll(['id', 'ownerId', 'eventType', 'templateId', 'emotion', 'assistantVersion', 'createdAt'])
+        && incoming().keys().hasOnly([
+          'id',
+          'ownerId',
+          'sessionId',
+          'eventType',
+          'templateId',
+          'emotion',
+          'appliedEffects',
+          'removedEffects',
+          'addedEffects',
+          'musicCategory',
+          'musicVolume',
+          'hasVoice',
+          'voiceStartOffsetSec',
+          'voiceVolume',
+          'animationStyle',
+          'kineticMotionsUsed',
+          'transition',
+          'duration',
+          'regeneratedCount',
+          'explicitRating',
+          'feedbackTags',
+          'source',
+          'assistantVersion',
+          'createdAt'
+        ])
+        && ownerIdUnchanged(userId)
+        && incoming().id == eventId
+        && incoming().eventType in [
+          'reel_generated',
+          'manual_edit',
+          'ai_suggestion_accepted',
+          'ai_suggestion_rejected',
+          'regenerated',
+          'saved_project',
+          'downloaded',
+          'feedback_submitted'
+        ]
+        && incoming().templateId is string && incoming().templateId.size() <= 50
+        && incoming().emotion is string && incoming().emotion.size() <= 40
+        && incoming().assistantVersion is string && incoming().assistantVersion.size() <= 40
+        && isValidTimestamp(incoming().createdAt)
+        && (!('appliedEffects' in incoming()) || (incoming().appliedEffects is list && incoming().appliedEffects.size() <= 16))
+        && (!('removedEffects' in incoming()) || (incoming().removedEffects is list && incoming().removedEffects.size() <= 12))
+        && (!('addedEffects' in incoming()) || (incoming().addedEffects is list && incoming().addedEffects.size() <= 12))
+        && (!('feedbackTags' in incoming()) || (incoming().feedbackTags is list && incoming().feedbackTags.size() <= 10));
+    }
+
+    match /users/{userId}/learningEvents/{eventId} {
+      allow get, delete: if isOwner(userId) && isValidId(eventId);
+      allow list: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidLearningEvent(userId, eventId);
+    }
+
+    // ── Global Creative Intelligence (Aggregated Non-PII Stats & Rules) ──
+    function isValidGlobalAggregate(docId) {
+      return isValidId(docId)
+        && docId == 'aggregate'
+        && hasNoSecretFields()
+        && hasNoRawContentFields()
+        && !incoming().keys().hasAny(['uid', 'ownerId', 'recentEvents'])
+        && incoming().keys().hasAll(['id', 'assistantVersion', 'totalEvents', 'contributorCount', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'id',
+          'assistantVersion',
+          'totalEvents',
+          'contributorCount',
+          'minSampleThreshold',
+          'minConfidenceThreshold',
+          'creativeRules',
+          'templatePerformance',
+          'effectPerformance',
+          'musicPreferences',
+          'emotionMapping',
+          'textAnimationRules',
+          'voiceTimingLessons',
+          'moodCounts',
+          'improvementRequestCounts',
+          'detectedProblems',
+          'suggestedAdditions',
+          'learningHistory',
+          'source',
+          'updatedAt'
+        ])
+        && incoming().id == 'aggregate'
+        && incoming().assistantVersion is string
+        && incoming().assistantVersion.size() > 0
+        && incoming().assistantVersion.size() <= 40
+        && incoming().totalEvents is number
+        && incoming().totalEvents >= 0
+        && incoming().totalEvents <= 100000000
+        && incoming().contributorCount is number
+        && incoming().contributorCount >= 0
+        && incoming().contributorCount <= 10000000
+        && isValidTimestamp(incoming().updatedAt)
+        && (!('source' in incoming()) || (incoming().source is string && incoming().source.size() <= 48))
+        && (!('creativeRules' in incoming()) || (incoming().creativeRules is list && incoming().creativeRules.size() <= 24))
+        && (!('detectedProblems' in incoming()) || (incoming().detectedProblems is list && incoming().detectedProblems.size() <= 6))
+        && (!('suggestedAdditions' in incoming()) || (incoming().suggestedAdditions is list && incoming().suggestedAdditions.size() <= 6))
+        && (!('learningHistory' in incoming()) || (incoming().learningHistory is list && incoming().learningHistory.size() <= 40))
+        && (!('templatePerformance' in incoming()) || incoming().templatePerformance is map)
+        && (!('effectPerformance' in incoming()) || incoming().effectPerformance is map)
+        && (!('musicPreferences' in incoming()) || incoming().musicPreferences is map)
+        && (!('emotionMapping' in incoming()) || incoming().emotionMapping is map)
+        && (!('textAnimationRules' in incoming()) || incoming().textAnimationRules is map)
+        && (!('voiceTimingLessons' in incoming()) || incoming().voiceTimingLessons is map)
+        && (!('moodCounts' in incoming()) || incoming().moodCounts is map)
+        && (!('improvementRequestCounts' in incoming()) || incoming().improvementRequestCounts is map);
+    }
+
+    match /globalCreativeMemory/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if isReelSunoOwner();
+      allow delete: if isReelSunoOwner() && isValidId(docId);
+
+      allow create: if isSignedIn()
+        && isValidGlobalAggregate(docId)
+        && (
+          isReelSunoOwner()
+          || (
+            incoming().totalEvents >= 1
+            && incoming().totalEvents <= 25
+            && incoming().contributorCount >= 0
+            && incoming().contributorCount <= 1
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidGlobalAggregate(docId)
+        && (
+          isReelSunoOwner()
+          || (
+            incoming().totalEvents >= existing().totalEvents
+            && incoming().totalEvents <= existing().totalEvents + 25
+            && incoming().contributorCount >= existing().contributorCount
+            && incoming().contributorCount <= existing().contributorCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'assistantVersion',
+              'totalEvents',
+              'contributorCount',
+              'minSampleThreshold',
+              'minConfidenceThreshold',
+              'creativeRules',
+              'templatePerformance',
+              'effectPerformance',
+              'musicPreferences',
+              'emotionMapping',
+              'textAnimationRules',
+              'voiceTimingLessons',
+              'moodCounts',
+              'improvementRequestCounts',
+              'detectedProblems',
+              'suggestedAdditions',
+              'learningHistory',
+              'source',
+              'updatedAt'
+            ])
+          )
+        );
+    }
+
+    // ── Global Contribution Counters (UID-isolated, zero PII) ──
+    function isValidGlobalContribution(contributorId) {
+      return isValidId(contributorId)
+        && hasNoSecretFields()
+        && hasNoRawContentFields()
+        && incoming().keys().hasAll(['ownerId', 'contributedEvents', 'assistantVersion', 'lastContributedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'contributedEvents', 'assistantVersion', 'lastContributedAt'])
+        && ownerIdUnchanged(contributorId)
+        && incoming().contributedEvents is number
+        && incoming().contributedEvents >= 0
+        && incoming().contributedEvents <= 10000000
+        && incoming().assistantVersion is string
+        && incoming().assistantVersion.size() <= 40
+        && isValidTimestamp(incoming().lastContributedAt);
+    }
+
+    match /globalContributions/{contributorId} {
+      allow get: if isValidId(contributorId) && (isOwner(contributorId) || isReelSunoOwner());
+      allow list: if isReelSunoOwner();
+      allow delete: if isReelSunoOwner() && isValidId(contributorId);
+      allow create: if isOwner(contributorId) && isValidGlobalContribution(contributorId);
+      allow update: if isOwner(contributorId)
+        && isValidGlobalContribution(contributorId)
+        && incoming().contributedEvents >= existing().contributedEvents
+        && incoming().contributedEvents <= existing().contributedEvents + 25
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'contributedEvents',
+          'assistantVersion',
+          'lastContributedAt'
+        ]);
+    }
+
+    // ── Owner-Only Learning Dashboard Summary (verified mahiwa.co@gmail.com only) ──
+    match /ownerDashboard/{docId} {
+      allow get, delete: if isReelSunoOwner() && isValidId(docId);
+      allow list: if isReelSunoOwner();
+      allow create, update: if isReelSunoOwner()
+        && isValidId(docId)
+        && hasNoSecretFields()
+        && hasNoRawContentFields()
+        && incoming().keys().hasAll(['assistantVersion', 'totalEvents', 'updatedAt'])
+        && incoming().assistantVersion is string
+        && incoming().assistantVersion.size() <= 40
+        && incoming().totalEvents is number
+        && incoming().totalEvents >= 0
+        && isValidTimestamp(incoming().updatedAt);
     }
 
     // ── Default deny everything else ──

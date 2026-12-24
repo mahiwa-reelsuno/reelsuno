@@ -27,6 +27,7 @@ interface Step8ExportDownloadProps {
   onChange: (updater: (prev: ReelProject) => ReelProject) => void;
   onPrevStep: () => void;
   onDownloadSaved: (item: RenderedDownloadItem) => void;
+  onExportDownloaded?: () => void;
 }
 
 export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
@@ -36,6 +37,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
   onChange,
   onPrevStep,
   onDownloadSaved,
+  onExportDownloaded,
 }) => {
   const abortRef = useRef<AbortController | null>(null);
   const [isRendering, setIsRendering] = useState(false);
@@ -138,6 +140,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    onExportDownloaded?.();
   };
 
   return (

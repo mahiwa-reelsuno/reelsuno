@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "authProvider": { "type": "string", "enum": ["google", "password"] },
+        "setupCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "lastLoginAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "CreativePreferences": {
+      "title": "CreativePreferences",
+      "description": "Explicit user creative style defaults stored strictly per UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "learningEnabled": { "type": "boolean" },
+        "preferredFont": { "type": "string", "maxLength": 60 },
+        "preferredFontSize": { "type": "number" },
+        "preferredTextAlign": { "type": "string", "enum": ["center", "left", "right"] },
+        "preferredAnimation": { "type": "string", "maxLength": 40 },
+        "preferredTransition": { "type": "string", "maxLength": 40 },
+        "preferredMusicVolume": { "type": "number" },
+        "preferredVoiceVolume": { "type": "number" },
+        "preferredDuration": { "type": "number", "enum": [15, 30, 45, 60] },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "updatedAt"]
+    },
+    "IndividualCreativeMemory": {
+      "title": "IndividualCreativeMemory",
+      "description": "UID-isolated self-learning creative memory storing learned rules, template/effect/music/animation stats, voice timing lessons, and learning history without raw Shayari or user media.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "uidScope": { "type": "string", "maxLength": 128 },
+        "assistantVersion": { "type": "string", "maxLength": 40 },
+        "totalEvents": { "type": "number" },
+        "creativeRules": { "type": "array" },
+        "templatePerformance": { "type": "object" },
+        "effectPerformance": { "type": "object" },
+        "musicPreferences": { "type": "object" },
+        "emotionMapping": { "type": "object" },
+        "textAnimationRules": { "type": "object" },
+        "voiceTimingLessons": { "type": "object" },
+        "moodCounts": { "type": "object" },
+        "improvementRequestCounts": { "type": "object" },
+        "recentEvents": { "type": "array" },
+        "learningHistory": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "uidScope", "assistantVersion", "totalEvents", "updatedAt"]
+    },
+    "LearningSessionEvent": {
+      "title": "LearningSessionEvent",
+      "description": "Sanitized non-PII creative session workflow event for individual learning logs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "eventType": { "type": "string", "maxLength": 40 },
+        "templateId": { "type": "string", "maxLength": 50 },
+        "emotion": { "type": "string", "maxLength": 40 },
+        "musicCategory": { "type": "string", "maxLength": 40 },
+        "assistantVersion": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "eventType", "templateId", "emotion", "assistantVersion", "createdAt"]
+    },
+    "GlobalCreativeIntelligence": {
+      "title": "GlobalCreativeIntelligence",
+      "description": "Aggregated non-PII creative intelligence and confidence-gated global rules across ReelSuno sessions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["aggregate"] },
+        "assistantVersion": { "type": "string", "maxLength": 40 },
+        "totalEvents": { "type": "number" },
+        "contributorCount": { "type": "number" },
+        "minSampleThreshold": { "type": "number" },
+        "minConfidenceThreshold": { "type": "number" },
+        "creativeRules": { "type": "array" },
+        "templatePerformance": { "type": "object" },
+        "effectPerformance": { "type": "object" },
+        "musicPreferences": { "type": "object" },
+        "emotionMapping": { "type": "object" },
+        "textAnimationRules": { "type": "object" },
+        "voiceTimingLessons": { "type": "object" },
+        "moodCounts": { "type": "object" },
+        "improvementRequestCounts": { "type": "object" },
+        "detectedProblems": { "type": "array" },
+        "suggestedAdditions": { "type": "array" },
+        "learningHistory": { "type": "array" },
+        "source": { "type": "string", "maxLength": 48 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "assistantVersion", "totalEvents", "contributorCount", "updatedAt"]
+    },
+    "OwnerDashboardSummary": {
+      "title": "OwnerDashboardSummary",
+      "description": "Owner-only learning summary metadata accessible exclusively by verified mahiwa.co@gmail.com.",
+      "type": "object",
+      "properties": {
+        "assistantVersion": { "type": "string", "maxLength": 40 },
+        "totalEvents": { "type": "number" },
+        "contributorCount": { "type": "number" },
+        "promotedRuleCount": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["assistantVersion", "totalEvents", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document"
+    },
+    "/users/{userId}/creativePreferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CreativePreferences" },
+      "description": "Owner-only creative style defaults"
+    },
+    "/users/{userId}/creativeMemory/{memoryDocId}": {
+      "schema": { "$ref": "#/entities/IndividualCreativeMemory" },
+      "description": "Owner-only individual self-learning creative model"
+    },
+    "/users/{userId}/learningEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/LearningSessionEvent" },
+      "description": "Owner-only sanitized creative session events"
+    },
+    "/globalCreativeMemory/{docId}": {
+      "schema": { "$ref": "#/entities/GlobalCreativeIntelligence" },
+      "description": "Aggregated non-PII global creative intelligence and rules"
+    },
+    "/ownerDashboard/{docId}": {
+      "schema": { "$ref": "#/entities/OwnerDashboardSummary" },
+      "description": "Owner-only dashboard summaries gated by verified mahiwa.co@gmail.com"
+    }
+  }
+}
