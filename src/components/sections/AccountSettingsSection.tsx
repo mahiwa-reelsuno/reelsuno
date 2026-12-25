@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  ServerCapabilityStatus,
   StudioPreferences,
   UserProfileRecord,
   VideoDuration,
@@ -28,6 +29,7 @@ interface AccountSettingsSectionProps {
   firebaseUser: User | null;
   userProfile: UserProfileRecord | null;
   preferences: StudioPreferences;
+  capabilities?: ServerCapabilityStatus;
   onUpdatePreferences: (prefs: StudioPreferences) => void;
 }
 
@@ -35,6 +37,7 @@ export const AccountSettingsSection: React.FC<AccountSettingsSectionProps> = ({
   firebaseUser,
   userProfile,
   preferences,
+  capabilities,
   onUpdatePreferences,
 }) => {
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'reset'>('login');
@@ -127,7 +130,8 @@ export const AccountSettingsSection: React.FC<AccountSettingsSectionProps> = ({
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400 mt-1">
           Sign in with your ReelSuno Firebase account ({projectId}) to sync projects, favourites,
-          and creative preferences. No Gemini, OpenAI, or external LLM API keys are needed.
+          assistant chats, and creative preferences. Server-managed AI models run securely on the
+          backend without exposing API keys in the browser.
         </p>
       </div>
 
@@ -363,12 +367,25 @@ export const AccountSettingsSection: React.FC<AccountSettingsSectionProps> = ({
         </div>
       </div>
 
-      {/* Local-first Privacy Note */}
-      <div className="p-4 rounded-2xl bg-[#120d1d] border border-violet-300/12 text-xs text-zinc-400 leading-relaxed">
-        <strong className="text-zinc-200">Zero External LLM / API Keys:</strong> ReelSuno&rsquo;s
-        Creative Assistant, emotion scene planner, particle effects, music waveform/BPM analysis,
-        and video export run directly in your browser using deterministic rules, Web Audio API, and
-        Canvas 2D. No Gemini, ChatGPT, or OpenAI account is required or connected.
+      {/* Honest AI Provider & Privacy Status */}
+      <div className="p-4 rounded-2xl bg-[#120d1d] border border-violet-300/12 space-y-2 text-xs text-zinc-400 leading-relaxed">
+        <div className="font-semibold text-zinc-200">AI Assistant &amp; Studio Engine Status</div>
+        <div>
+          • <strong className="text-zinc-200">Server AI Providers:</strong>{' '}
+          {capabilities?.geminiConfigured || capabilities?.openaiConfigured
+            ? [
+                capabilities.geminiConfigured ? 'Google Gemini (active)' : null,
+                capabilities.openaiConfigured ? 'OpenAI GPT (active)' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : 'No server AI provider active right now — studio rules, kinetic AI director, audio analysis, and MP4 export still run locally in your browser.'}
+        </div>
+        <div>
+          • <strong className="text-zinc-200">Personal ChatGPT Account Sign-In:</strong>{' '}
+          {capabilities?.chatgptOAuthNote ||
+            'Not supported. Consumer ChatGPT Plus/Pro logins do not grant third-party API access; official OpenAI API or approved partner OAuth credentials are required on the server.'}
+        </div>
       </div>
     </div>
   );

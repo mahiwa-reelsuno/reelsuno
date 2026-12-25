@@ -2,5 +2,5 @@
   "name": "ReelSuno",
   "description": "Apni Shayari, Apni Awaaz, Apni Reel — Create cinematic Hindi and Hinglish Shayari 9:16 vertical reels with emotion-based effects, music & voice analysis, animated Devanagari text, and a personal creative learning assistant.",
   "requestFramePermissions": ["microphone"],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

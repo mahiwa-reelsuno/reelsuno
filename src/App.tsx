@@ -20,6 +20,7 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   AssistantChatMessage,
+  AssistantConversation,
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
@@ -53,6 +54,7 @@ import {
   isVerifiedOwnerAccount,
 } from './lib/learningEngine';
 import {
+  deleteAssistantConversationLocal,
   deleteFavoriteShayariLocal,
   deleteFeedbackLocal,
   deleteProjectLocal,
@@ -61,6 +63,7 @@ import {
   deleteSavedMusicTrackLocal,
   enqueuePendingLearningEventLocal,
   hasPrefsPendingSyncLocal,
+  listAssistantConversationsLocal,
   listFavoriteShayariLocal,
   listFeedbackLocal,
   listPendingLearningEventsLocal,
@@ -68,7 +71,6 @@ import {
   listRenderedDownloads,
   listSavedAudioLocal,
   listSavedMusicTracksLocal,
-  loadAssistantHistoryLocal,
   loadCreativePreferencesRecordLocal,
   loadGlobalIntelligenceCacheLocal,
   loadIndividualCreativeMemoryLocal,
@@ -77,7 +79,7 @@ import {
   markPrefsPendingSyncLocal,
   removePendingLearningEventLocal,
   resetCreativePreferencesLocal,
-  saveAssistantHistoryLocal,
+  saveAssistantConversationLocal,
   saveAudioLocal,
   saveCreativePreferencesLocal,
   saveFeedbackLocal,
@@ -90,12 +92,14 @@ import {
 } from './lib/storageDb';
 import {
   FRIENDLY_SYNC_PENDING_HI,
+  deleteAssistantConversationFromCloud,
   deleteFavoriteShayariFromCloud,
   deleteFeedbackFromCloud,
   deleteProjectFromCloudFirestore,
   deleteSavedAudioFromCloud,
   ensureUserProfileInFirestore,
   extractDeveloperSyncDetail,
+  fetchAssistantConversationsFromCloud,
   fetchCreativePreferencesFromCloud,
   fetchFavoriteShayariFromCloud,
   fetchFeedbackFromCloud,
@@ -108,6 +112,7 @@ import {
   recordSanitizedLearningEventToCloud,
   resolveCreativePreferencesConflict,
   subscribeToFirebaseAuth,
+  syncAssistantConversationToCloud,
   syncCreativePreferencesToCloud,
   syncFeedbackToCloud,
   syncIndividualCreativeMemoryToCloud,
@@ -157,6 +162,18 @@ const NAV_ITEMS: Array<{
   { id: 'account', label: 'Account Settings', hindi: 'अकाउंट सेटिंग्स', icon: Settings },
 ];
 
+function createEmptyConversation(uid?: string | null): AssistantConversation {
+  const now = new Date().toISOString();
+  return {
+    id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ownerScope: uid ? `uid:${uid}:conv` : 'guest:conv',
+    title: 'New Chat',
+    messages: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState<DashboardSection>('maker');
   const [projectsSubTab, setProjectsSubTab] = useState<'projects' | 'downloads' | 'audio' | 'favorites'>('projects');
@@ -185,7 +202,10 @@ export default function App() {
   const [globalIntelligence, setGlobalIntelligence] = useState<GlobalCreativeIntelligence>(() =>
     createDefaultGlobalIntelligence()
   );
-  const [assistantHistory, setAssistantHistory] = useState<AssistantChatMessage[]>([]);
+  const [conversations, setConversations] = useState<AssistantConversation[]>(() => [
+    createEmptyConversation(null),
+  ]);
+  const [activeConversationId, setActiveConversationId] = useState<string>('');
   const [feedbackList, setFeedbackList] = useState<UserFeedbackItem[]>([]);
   const [prefsSyncState, setPrefsSyncState] = useState<SyncBadgeState>('local-only');
   const [prefsLastSyncedAt, setPrefsLastSyncedAt] = useState<string | null>(null);
@@ -398,6 +418,10 @@ export default function App() {
               data.aiProviderName === 'gemini' || data.aiProviderName === 'openai'
                 ? data.aiProviderName
                 : null,
+            geminiConfigured: Boolean(data.geminiConfigured),
+            openaiConfigured: Boolean(data.openaiConfigured),
+            chatgptOAuthSupported: Boolean(data.chatgptOAuthSupported),
+            chatgptOAuthNote: typeof data.chatgptOAuthNote === 'string' ? data.chatgptOAuthNote : undefined,
           });
         }
       })
@@ -436,7 +460,7 @@ export default function App() {
 
       const [
         prefsRecord,
-        hist,
+        localConvs,
         fb,
         musicLib,
         localIndMem,
@@ -447,7 +471,7 @@ export default function App() {
         scopedFavorites,
       ] = await Promise.all([
         loadCreativePreferencesRecordLocal(uid),
-        loadAssistantHistoryLocal(uid),
+        listAssistantConversationsLocal(uid),
         listFeedbackLocal(uid),
         listSavedMusicTracksLocal(uid).catch(() => []),
         loadIndividualCreativeMemoryLocal(uid),
@@ -475,7 +499,9 @@ export default function App() {
       setFavorites(scopedFavorites);
       setCreativePrefs(prefs);
       latestCreativePrefsRef.current = prefs;
-      setAssistantHistory(hist);
+      const initialConvs = localConvs.length > 0 ? localConvs : [createEmptyConversation(uid)];
+      setConversations(initialConvs);
+      setActiveConversationId(initialConvs[0].id);
       setFeedbackList(fb);
       latestFeedbackListRef.current = fb;
       setSavedMusicTracks(musicLib);
@@ -509,14 +535,38 @@ export default function App() {
           }
         }
 
-        const [cloudPrefs, cloudFeedback, cloudIndMem, cloudGlobalMem] = await Promise.all([
+        const [cloudPrefs, cloudFeedback, cloudIndMem, cloudGlobalMem, cloudConvs] = await Promise.all([
           fetchCreativePreferencesFromCloud(uid),
           fetchFeedbackFromCloud(uid),
           fetchIndividualCreativeMemoryFromCloud(uid).catch(() => null),
           fetchGlobalCreativeIntelligenceFromCloud().catch(() => null),
+          fetchAssistantConversationsFromCloud(uid).catch(() => []),
         ]);
 
         if (activeUidRef.current !== uid) return;
+
+        if (cloudConvs.length > 0) {
+          const byId = new Map<string, AssistantConversation>();
+          for (const lc of localConvs) {
+            if (lc.messages.length > 0) byId.set(lc.id, lc);
+          }
+          for (const cc of cloudConvs) {
+            const existing = byId.get(cc.id);
+            if (!existing || cc.updatedAt > existing.updatedAt) {
+              byId.set(cc.id, cc);
+              await saveAssistantConversationLocal(cc, uid).catch(() => undefined);
+            }
+          }
+          const mergedConvs = Array.from(byId.values()).sort((a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt)
+          );
+          if (mergedConvs.length > 0) {
+            setConversations(mergedConvs);
+            setActiveConversationId((currId) =>
+              mergedConvs.some((c) => c.id === currId) ? currId : mergedConvs[0].id
+            );
+          }
+        }
 
         const localPendingSync = hasPrefsPendingSyncLocal(uid);
         const resolution = resolveCreativePreferencesConflict({
@@ -884,47 +934,91 @@ export default function App() {
     [flashToast, scheduleAutoPrefsCloudSync]
   );
 
-  const handleHistoryChange = useCallback(
+  const resolvedActiveConv =
+    conversations.find((c) => c.id === activeConversationId) || conversations[0];
+  const assistantHistory = resolvedActiveConv?.messages || [];
+
+  const handleUpdateActiveMessages = useCallback(
     (messages: AssistantChatMessage[]) => {
-      setAssistantHistory(messages);
-      saveAssistantHistoryLocal(messages, firebaseUser?.uid).catch(() => undefined);
+      const uid = activeUidRef.current;
+      const now = new Date().toISOString();
+      const targetId = resolvedActiveConv?.id;
+      const firstUserText = messages.find((m) => m.role === 'user')?.text?.trim() || '';
+      const computedTitle =
+        resolvedActiveConv && resolvedActiveConv.title !== 'New Chat'
+          ? resolvedActiveConv.title
+          : firstUserText
+            ? firstUserText.slice(0, 52)
+            : 'New Chat';
+
+      let savedConv: AssistantConversation | null = null;
+      setConversations((prev) => {
+        const idx = targetId ? prev.findIndex((c) => c.id === targetId) : 0;
+        if (idx < 0) {
+          const created: AssistantConversation = {
+            ...createEmptyConversation(uid),
+            title: computedTitle,
+            messages: messages.slice(-60),
+            updatedAt: now,
+          };
+          savedConv = created;
+          setActiveConversationId(created.id);
+          return [created, ...prev];
+        }
+        const updated: AssistantConversation = {
+          ...prev[idx],
+          ownerScope: uid ? `uid:${uid}:conv` : 'guest:conv',
+          title: computedTitle,
+          messages: messages.slice(-60),
+          updatedAt: now,
+        };
+        savedConv = updated;
+        const rest = prev.filter((_, i) => i !== idx);
+        return [updated, ...rest];
+      });
+
+      if (savedConv) {
+        saveAssistantConversationLocal(savedConv, uid).catch(() => undefined);
+        if (uid && messages.length > 0) {
+          syncAssistantConversationToCloud(uid, savedConv).catch(() => undefined);
+        }
+      }
     },
-    [firebaseUser?.uid]
+    [resolvedActiveConv]
   );
 
-  const handleSubmitFeedback = useCallback(
-    (item: UserFeedbackItem) => {
+  const handleCreateNewChat = useCallback(() => {
+    const uid = activeUidRef.current;
+    if (resolvedActiveConv && resolvedActiveConv.messages.length === 0) {
+      setActiveConversationId(resolvedActiveConv.id);
+      return;
+    }
+    const fresh = createEmptyConversation(uid);
+    setConversations((prev) => [fresh, ...prev]);
+    setActiveConversationId(fresh.id);
+  }, [resolvedActiveConv]);
+
+  const handleDeleteConversation = useCallback(
+    (conversationId: string) => {
       const uid = activeUidRef.current;
-      setFeedbackList((prev) => {
-        const next = [item, ...prev];
-        latestFeedbackListRef.current = next;
-        return next;
-      });
-      saveFeedbackLocal(item, uid).catch(() => undefined);
-      handleRecordLearningEvent({
-        project,
-        eventType: 'feedback_submitted',
-        explicitRating: item.rating,
-        feedbackTags: item.tags,
-        source: 'feedback-panel',
-      });
+      deleteAssistantConversationLocal(conversationId).catch(() => undefined);
       if (uid) {
-        markPrefsPendingSyncLocal(uid, true);
-        setPrefsSyncState('unsynced');
-        syncFeedbackToCloud(uid, item)
-          .then(() => {
-            setPrefsSyncDiagnostics('');
-          })
-          .catch((err) => {
-            const detail = extractDeveloperSyncDetail(err);
-            console.warn('[ReelSuno Feedback Sync]', detail);
-            setPrefsSyncDiagnostics(detail);
-            setPrefsSyncState('error');
-          });
+        deleteAssistantConversationFromCloud(uid, conversationId).catch(() => undefined);
       }
-      flashToast('Feedback saved to your learning memory.');
+      setConversations((prev) => {
+        const filtered = prev.filter((c) => c.id !== conversationId);
+        if (filtered.length === 0) {
+          const fresh = createEmptyConversation(uid);
+          setActiveConversationId(fresh.id);
+          return [fresh];
+        }
+        if (activeConversationId === conversationId) {
+          setActiveConversationId(filtered[0].id);
+        }
+        return filtered;
+      });
     },
-    [project, handleRecordLearningEvent, flashToast]
+    [activeConversationId]
   );
 
   const handleDeleteFeedback = useCallback(async (feedbackId: string) => {
@@ -1394,14 +1488,16 @@ export default function App() {
                   studioPanelMode={studioPanelMode}
                   currentTime={currentTime}
                   uid={firebaseUser?.uid ?? null}
-                  signedInEmail={firebaseUser?.email ?? null}
                   capabilities={capabilities}
                   onApproveProposal={handleApproveProposal}
                   onRecordLearningEvent={handleRecordLearningEvent}
-                  history={assistantHistory}
-                  onHistoryChange={handleHistoryChange}
-                  onSubmitFeedback={handleSubmitFeedback}
-                  onOpenMaker={() => handleNavigate('maker')}
+                  conversations={conversations}
+                  activeConversationId={resolvedActiveConv?.id || activeConversationId}
+                  onSelectConversation={setActiveConversationId}
+                  onCreateNewChat={handleCreateNewChat}
+                  onDeleteConversation={handleDeleteConversation}
+                  onUpdateActiveMessages={handleUpdateActiveMessages}
+                  onNavigateSection={handleNavigate}
                 />
               ) : activeSection === 'music' ? (
                 <MusicAudioStudioSection
@@ -1476,6 +1572,7 @@ export default function App() {
                   firebaseUser={firebaseUser}
                   userProfile={userProfile}
                   preferences={studioPrefs}
+                  capabilities={capabilities}
                   onUpdatePreferences={handleUpdateStudioPrefs}
                 />
               ) : (
@@ -1682,34 +1779,35 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Compact Floating Animated AI Creative Companion Bot (bottom-left; never covers #live-reel-preview) */}
-      <FloatingAiAssistantBot
-        project={project}
-        preferences={creativePrefs}
-        individualMemory={individualMemory}
-        globalIntelligence={globalIntelligence}
-        projects={projects}
-        downloads={downloads}
-        savedAudio={savedAudio}
-        savedMusicTracks={savedMusicTracks}
-        favorites={favorites}
-        feedbackList={feedbackList}
-        activeSection={activeSection}
-        studioPanelMode={studioPanelMode}
-        currentTime={currentTime}
-        uid={firebaseUser?.uid ?? null}
-        signedInEmail={firebaseUser?.email ?? null}
-        capabilities={capabilities}
-        history={assistantHistory}
-        syncReasons={syncReasons}
-        isBusy={isSyncingDirector}
-        onUpdateProject={updateProject}
-        onHistoryChange={handleHistoryChange}
-        onApproveProposal={handleApproveProposal}
-        onRecordLearningEvent={handleRecordLearningEvent}
-        onAutoCreate={handleRunCombinedSync}
-        onSyncMusic={handleRunCombinedSync}
-      />
+      {/* Compact Floating Animated AI Creative Companion Bot (hidden on full Assistant view) */}
+      {!(activeSection === 'assistant' && studioPanelMode === 'default') && (
+        <FloatingAiAssistantBot
+          project={project}
+          preferences={creativePrefs}
+          individualMemory={individualMemory}
+          globalIntelligence={globalIntelligence}
+          projects={projects}
+          downloads={downloads}
+          savedAudio={savedAudio}
+          savedMusicTracks={savedMusicTracks}
+          favorites={favorites}
+          feedbackList={feedbackList}
+          activeSection={activeSection}
+          studioPanelMode={studioPanelMode}
+          currentTime={currentTime}
+          uid={firebaseUser?.uid ?? null}
+          capabilities={capabilities}
+          history={assistantHistory}
+          syncReasons={syncReasons}
+          isBusy={isSyncingDirector}
+          onUpdateProject={updateProject}
+          onHistoryChange={handleUpdateActiveMessages}
+          onApproveProposal={handleApproveProposal}
+          onRecordLearningEvent={handleRecordLearningEvent}
+          onAutoCreate={handleRunCombinedSync}
+          onSyncMusic={handleRunCombinedSync}
+        />
+      )}
 
       {/* Transient Toast */}
       {toast && (

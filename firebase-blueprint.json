@@ -117,6 +117,20 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["assistantVersion", "totalEvents", "updatedAt"]
+    },
+    "AssistantConversation": {
+      "title": "AssistantConversation",
+      "description": "UID-isolated Creative Assistant conversation thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "title", "messages", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -127,6 +141,10 @@
     "/users/{uid}/creativePreferences/default": {
       "schema": { "$ref": "#/entities/CreativePreferences" },
       "description": "Owner-only creative style defaults"
+    },
+    "/users/{userId}/assistantConversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/AssistantConversation" },
+      "description": "Owner-only Creative Assistant conversation history"
     },
     "/users/{userId}/creativeMemory/{memoryDocId}": {
       "schema": { "$ref": "#/entities/IndividualCreativeMemory" },

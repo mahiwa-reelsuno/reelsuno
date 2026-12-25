@@ -28,6 +28,8 @@ import {
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import type {
+  AssistantChatMessage,
+  AssistantConversation,
   CreativePreferencesState,
   FavoriteShayariItem,
   GlobalCreativeIntelligence,
@@ -210,6 +212,18 @@ export function subscribeToFirebaseAuth(callback: (user: User | null) => void): 
     authReadyPromise = Promise.resolve(user);
     callback(user);
   });
+}
+
+export async function getFirebaseIdToken(): Promise<string | null> {
+  const services = ensureFirebaseServices();
+  if (!services) return null;
+  const user = await waitForFirebaseAuthReady();
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
 }
 
 export async function signInWithGoogleNewFirebase(): Promise<User> {
@@ -1097,5 +1111,132 @@ export async function publishOwnerDashboardSnapshotCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
+}
+
+// ── UID-isolated Creative Assistant Conversations & Real Usage Sync ──
+function sanitizeMessageForCloud(msg: AssistantChatMessage): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {
+    id: String(msg.id || '').slice(0, 80),
+    role: msg.role === 'user' ? 'user' : 'assistant',
+    text: String(msg.text || '').slice(0, 3500),
+    createdAt: String(msg.createdAt || new Date().toISOString()).slice(0, 64),
+  };
+  if (msg.providerLabel) cleaned.providerLabel = String(msg.providerLabel).slice(0, 40);
+  if (msg.attachment) {
+    cleaned.attachment = {
+      id: String(msg.attachment.id || '').slice(0, 60),
+      kind: msg.attachment.kind,
+      name: String(msg.attachment.name || '').slice(0, 120),
+      ...(msg.attachment.targetTrack ? { targetTrack: msg.attachment.targetTrack } : {}),
+    };
+  }
+  if (msg.shayariDraft) {
+    cleaned.shayariDraft = {
+      title: String(msg.shayariDraft.title || '').slice(0, 120),
+      emotion: String(msg.shayariDraft.emotion || 'romantic').slice(0, 40),
+      lines: String(msg.shayariDraft.lines || '').slice(0, 2000),
+      providerLabel: String(msg.shayariDraft.providerLabel || '').slice(0, 40),
+    };
+  }
+  if (Array.isArray(msg.actionsApplied) && msg.actionsApplied.length > 0) {
+    cleaned.actionsApplied = msg.actionsApplied.slice(0, 8).map((a) => ({
+      id: String(a.id || '').slice(0, 60),
+      label: String(a.label || '').slice(0, 160),
+    }));
+  }
+  return cleaned;
+}
+
+export async function syncAssistantConversationToCloud(
+  uid: string,
+  conv: AssistantConversation
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    return;
+  }
+  const safeId = (conv.id || `conv-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
+  if (!safeId) return;
+  const now = new Date().toISOString();
+  await setDoc(doc(services.db, 'users', uid, 'assistantConversations', safeId), {
+    id: safeId,
+    ownerId: uid,
+    title: String(conv.title || 'New Chat').slice(0, 160),
+    messages: conv.messages.slice(-60).map(sanitizeMessageForCloud),
+    createdAt: String(conv.createdAt || now).slice(0, 64),
+    updatedAt: String(conv.updatedAt || now).slice(0, 64),
+  });
+}
+
+export async function fetchAssistantConversationsFromCloud(
+  uid: string
+): Promise<AssistantConversation[]> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) {
+    return [];
+  }
+  const q = query(
+    collection(services.db, 'users', uid, 'assistantConversations'),
+    orderBy('updatedAt', 'desc'),
+    limit(30)
+  );
+  const snap = await getDocs(q);
+  const items: AssistantConversation[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<AssistantConversation>;
+    if (data && typeof data.title === 'string' && Array.isArray(data.messages)) {
+      items.push({
+        id: typeof data.id === 'string' ? data.id : docSnap.id,
+        ownerScope: `uid:${uid}:conv`,
+        title: data.title,
+        messages: data.messages as AssistantChatMessage[],
+        createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+      });
+    }
+  });
+  return items;
+}
+
+export async function deleteAssistantConversationFromCloud(
+  uid: string,
+  conversationId: string
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  const safeId = conversationId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
+  if (!safeId) return;
+  await deleteDoc(doc(services.db, 'users', uid, 'assistantConversations', safeId));
+}
+
+export async function syncAiUsageSummaryToCloud(
+  uid: string,
+  usage: {
+    provider: string;
+    model: string;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    totalTokens: number | null;
+  }
+): Promise<void> {
+  const services = ensureFirebaseServices();
+  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return;
+  const ref = doc(services.db, 'users', uid, 'usage', 'aiAssistant');
+  const existing = await getDoc(ref).catch(() => null);
+  const prev = existing?.exists() ? (existing.data() as Record<string, unknown>) : {};
+  const prevRequests = typeof prev.totalRequests === 'number' ? prev.totalRequests : 0;
+  const prevTokens = typeof prev.cumulativeTokens === 'number' ? prev.cumulativeTokens : 0;
+  const addedTokens = typeof usage.totalTokens === 'number' ? usage.totalTokens : 0;
+
+  await setDoc(ref, {
+    ownerId: uid,
+    lastProvider: String(usage.provider).slice(0, 24),
+    lastModel: String(usage.model).slice(0, 60),
+    lastInputTokens: usage.inputTokens,
+    lastOutputTokens: usage.outputTokens,
+    totalRequests: prevRequests + 1,
+    cumulativeTokens: prevTokens + addedTokens,
+    updatedAt: new Date().toISOString(),
+  });
 }
 

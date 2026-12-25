@@ -1,5 +1,6 @@
 import type {
   AssistantChatMessage,
+  AssistantConversation,
   CreativePreferencesState,
   FavoriteShayariItem,
   GlobalCreativeIntelligence,
@@ -21,13 +22,14 @@ import {
 } from './learningEngine';
 
 const DB_NAME = 'reelsuno_studio_db_v2';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_PROJECTS = 'projects';
 const STORE_DOWNLOADS = 'downloads';
 const STORE_AUDIO = 'savedAudio';
 const STORE_FAVORITES = 'favoriteShayari';
 const STORE_CREATIVE_PREFS = 'creativePreferences';
 const STORE_ASSISTANT_HISTORY = 'assistantHistory';
+const STORE_ASSISTANT_CONVERSATIONS = 'assistantConversations';
 const STORE_FEEDBACK = 'userFeedback';
 const STORE_SAVED_MUSIC = 'savedMusicLibrary';
 const STORE_LEARNING_MODELS = 'learningModels';
@@ -46,6 +48,7 @@ function openDatabase(): Promise<IDBDatabase> {
         STORE_FAVORITES,
         STORE_CREATIVE_PREFS,
         STORE_ASSISTANT_HISTORY,
+        STORE_ASSISTANT_CONVERSATIONS,
         STORE_FEEDBACK,
         STORE_SAVED_MUSIC,
         STORE_LEARNING_MODELS,
@@ -385,6 +388,54 @@ export async function saveAssistantHistoryLocal(
     id: scopedKey(uid, 'history'),
     messages: messages.slice(-60),
   });
+}
+
+// ── Multi-Thread Assistant Conversations (UID-scoped) ──
+export async function listAssistantConversationsLocal(
+  uid?: string | null
+): Promise<AssistantConversation[]> {
+  try {
+    const all = await getAllRecords<AssistantConversation>(STORE_ASSISTANT_CONVERSATIONS);
+    const filtered = all
+      .filter((c) => matchesOwnerScope(c.ownerScope, uid, 'conv'))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    if (filtered.length > 0) return filtered;
+
+    // Migrate legacy single-thread chat history once if present
+    const legacyMessages = await loadAssistantHistoryLocal(uid);
+    if (legacyMessages.length > 0) {
+      const firstUserMsg = legacyMessages.find((m) => m.role === 'user')?.text || 'Saved Chat';
+      const migrated: AssistantConversation = {
+        id: `conv-${Date.now()}`,
+        ownerScope: scopedKey(uid, 'conv'),
+        title: firstUserMsg.slice(0, 60),
+        messages: legacyMessages.slice(-60),
+        createdAt: legacyMessages[0]?.createdAt || new Date().toISOString(),
+        updatedAt: legacyMessages[legacyMessages.length - 1]?.createdAt || new Date().toISOString(),
+      };
+      await putRecord(STORE_ASSISTANT_CONVERSATIONS, migrated).catch(() => undefined);
+      return [migrated];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAssistantConversationLocal(
+  conv: AssistantConversation,
+  uid?: string | null
+): Promise<void> {
+  await putRecord(STORE_ASSISTANT_CONVERSATIONS, {
+    ...conv,
+    ownerScope: scopedKey(uid, 'conv'),
+    messages: conv.messages.slice(-60),
+    updatedAt: conv.updatedAt || new Date().toISOString(),
+  });
+}
+
+export async function deleteAssistantConversationLocal(conversationId: string): Promise<void> {
+  await deleteRecord(STORE_ASSISTANT_CONVERSATIONS, conversationId);
 }
 
 // ── User Feedback Log (scoped per UID) ──

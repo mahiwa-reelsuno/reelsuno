@@ -827,6 +827,27 @@ service cloud.firestore {
         && isValidTimestamp(incoming().updatedAt);
     }
 
+    // ── UID-isolated Assistant Conversations (owner-only; never exposes secrets) ──
+    match /users/{userId}/assistantConversations/{conversationId} {
+      allow get, delete: if isOwner(userId) && isValidId(conversationId);
+      allow list: if isOwner(userId);
+
+      allow create, update: if isOwner(userId)
+        && isValidId(conversationId)
+        && hasNoSecretFields()
+        && incoming().keys().hasAll(['id', 'ownerId', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && ownerIdUnchanged(userId)
+        && incoming().id == conversationId
+        && incoming().title is string
+        && incoming().title.size() > 0
+        && incoming().title.size() <= 160
+        && incoming().messages is list
+        && incoming().messages.size() <= 60
+        && isValidTimestamp(incoming().createdAt)
+        && isValidTimestamp(incoming().updatedAt);
+    }
+
     // ── Default deny everything else ──
     match /{document=**} {
       allow read, write: if false;

@@ -56,7 +56,6 @@ interface FloatingAiAssistantBotProps {
   studioPanelMode: 'default' | 'timeline' | 'export';
   currentTime: number;
   uid: string | null;
-  signedInEmail: string | null;
   capabilities: ServerCapabilityStatus;
   history: AssistantChatMessage[];
   syncReasons?: string[];
@@ -204,7 +203,6 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   studioPanelMode,
   currentTime,
   uid,
-  signedInEmail,
   capabilities,
   history,
   syncReasons,
@@ -372,7 +370,6 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
         studioPanelMode,
         currentTime,
         uid,
-        signedInEmail,
         capabilities,
       };
 

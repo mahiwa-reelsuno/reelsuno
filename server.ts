@@ -7,6 +7,17 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
+import {
+  FirebaseAuthVerificationError,
+  authenticateOptionalFirebaseRequest,
+} from './server/firebaseAuthVerify';
+import {
+  type AiProviderPreference,
+  getAiRouterStatusSnapshot,
+  getUsageHistoryForUid,
+  isRealSecret,
+  routeAiRequest,
+} from './server/aiRouter';
 
 const execFileAsync = promisify(execFile);
 
@@ -15,14 +26,6 @@ const __dirname = path.dirname(__filename);
 
 const MAX_VIDEO_UPLOAD_MB = 80;
 const MAX_AUDIO_UPLOAD_BYTES = 18 * 1024 * 1024;
-
-function isRealSecret(val: string | undefined): boolean {
-  if (!val) return false;
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  if (trimmed === 'YOUR_API_KEY' || trimmed.startsWith('YOUR_')) return false;
-  return true;
-}
 
 function sanitizeString(input: unknown, maxLen: number): string {
   if (typeof input !== 'string') return '';
@@ -144,8 +147,7 @@ async function startServer(): Promise<void> {
 
   // Honest local & server studio capabilities
   app.get('/api/status', (_req: Request, res: Response) => {
-    const hasGemini = isRealSecret(process.env.GEMINI_API_KEY);
-    const hasOpenAi = isRealSecret(process.env.OPENAI_API_KEY);
+    const aiStatus = getAiRouterStatusSnapshot();
     res.json({
       mp3EncoderAvailable: caps.mp3EncoderAvailable,
       ffmpegVideoAvailable: caps.ffmpegVideoAvailable,
@@ -153,9 +155,41 @@ async function startServer(): Promise<void> {
       maxVideoUploadMb: MAX_VIDEO_UPLOAD_MB,
       imageSearchConfigured: isRealSecret(process.env.PEXELS_API_KEY),
       youtubeApiConfigured: isRealSecret(process.env.YOUTUBE_API_KEY),
-      aiProviderConfigured: hasGemini || hasOpenAi,
-      aiProviderName: hasGemini ? 'gemini' : hasOpenAi ? 'openai' : null,
+      aiProviderConfigured: Boolean(aiStatus.activeDefaultProvider),
+      aiProviderName: aiStatus.activeDefaultProvider,
+      geminiConfigured: aiStatus.gemini.configured,
+      openaiConfigured: aiStatus.openai.configured,
+      chatgptOAuthSupported: aiStatus.chatgptAccountOAuth.supported,
+      chatgptOAuthNote: aiStatus.chatgptAccountOAuth.reason,
     });
+  });
+
+  // Honest AI provider status & ChatGPT OAuth eligibility disclosure
+  app.get('/api/ai/status', (_req: Request, res: Response) => {
+    res.json(getAiRouterStatusSnapshot());
+  });
+
+  // Per-user real AI token usage log (strictly requires verified Firebase ID token)
+  app.get('/api/ai/usage', async (req: Request, res: Response) => {
+    try {
+      const identity = await authenticateOptionalFirebaseRequest(req);
+      if (!identity) {
+        res.status(401).json({
+          error: 'Sign in with your ReelSuno account to view AI usage records.',
+        });
+        return;
+      }
+      res.json({
+        uidScope: identity.uid,
+        records: getUsageHistoryForUid(identity.uid),
+      });
+    } catch (err) {
+      if (err instanceof FirebaseAuthVerificationError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(401).json({ error: 'Authentication verification failed.' });
+    }
   });
 
   // Official YouTube metadata discovery (never scrapes or downloads/extracts audio)
@@ -349,16 +383,96 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Optional AI Shayari writing endpoint (strictly disabled unless a real provider key is configured)
-  app.post('/api/ai/shayari', async (req: Request, res: Response) => {
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    const openAiKey = process.env.OPENAI_API_KEY?.trim();
+  // Conversational Creative Assistant endpoint (verified Firebase Bearer auth + @google/genai + OpenAI router)
+  app.post('/api/ai/assistant', async (req: Request, res: Response) => {
+    let uidScope = 'guest-session';
+    try {
+      const identity = await authenticateOptionalFirebaseRequest(req);
+      if (identity) {
+        uidScope = identity.uid;
+      }
+    } catch (err) {
+      if (err instanceof FirebaseAuthVerificationError) {
+        res.status(err.statusCode).json({
+          ok: false,
+          code: err.code,
+          error: err.message,
+        });
+        return;
+      }
+      res.status(401).json({ ok: false, error: 'Authentication verification failed.' });
+      return;
+    }
 
-    if (!isRealSecret(geminiKey) && !isRealSecret(openAiKey)) {
-      res.status(503).json({
-        configured: false,
-        error: 'No AI writing provider (GPT or Gemini) is currently configured on the server.',
+    const message = sanitizeString(req.body?.message, 2500);
+    if (!message) {
+      res.status(400).json({ ok: false, error: 'Message text is required.' });
+      return;
+    }
+
+    const conversationId = sanitizeString(req.body?.conversationId, 100) || 'default';
+    const studioSummary = sanitizeString(req.body?.studioSummary, 2500);
+    const rawPref = sanitizeString(req.body?.preferredProvider, 16);
+    const preferredProvider: AiProviderPreference =
+      rawPref === 'gemini' || rawPref === 'openai' ? rawPref : 'auto';
+    const allowPaidFallback = Boolean(req.body?.allowPaidFallback);
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const cleanHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    for (const item of rawHistory.slice(-10)) {
+      if (!item || typeof item !== 'object') continue;
+      const role = (item as { role?: unknown }).role;
+      const text = sanitizeString((item as { text?: unknown }).text, 1000);
+      if ((role === 'user' || role === 'assistant') && text) {
+        cleanHistory.push({ role, text });
+      }
+    }
+
+    const result = await routeAiRequest({
+      uidScope,
+      conversationId,
+      message,
+      history: cleanHistory,
+      studioSummary,
+      preferredProvider,
+      allowPaidFallback,
+      endpoint: 'assistant',
+    });
+
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        ok: false,
+        code: result.errorCode,
+        error: result.friendlyMessage,
+        statusSnapshot: result.statusSnapshot,
       });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      provider: result.provider,
+      model: result.model,
+      output: result.output,
+      usage: result.usage,
+      statusSnapshot: result.statusSnapshot,
+    });
+  });
+
+  // Optional AI Shayari writing endpoint (routed through @google/genai Interactions API / OpenAI)
+  app.post('/api/ai/shayari', async (req: Request, res: Response) => {
+    let uidScope = 'guest-session';
+    try {
+      const identity = await authenticateOptionalFirebaseRequest(req);
+      if (identity) {
+        uidScope = identity.uid;
+      }
+    } catch (err) {
+      if (err instanceof FirebaseAuthVerificationError) {
+        res.status(err.statusCode).json({ configured: true, error: err.message });
+        return;
+      }
+      res.status(401).json({ configured: true, error: 'Authentication verification failed.' });
       return;
     }
 
@@ -370,72 +484,40 @@ async function startServer(): Promise<void> {
 
     const mood = sanitizeString(req.body?.mood, 40) || 'romantic';
     const existingText = sanitizeString(req.body?.existingShayari, 1200);
-    const systemPrompt =
-      'You are a Hindi and Hinglish Shayari creative writer for ReelSuno. Write original, rhythmic 2 to 4 line Shayari matching the requested emotion. Return JSON with fields: title, emotion, lines, caption, hashtags (array of 3-5 hashtags).';
-    const userPrompt = existingText
-      ? `User request: ${prompt}\nMood: ${mood}\nExisting Shayari:\n${existingText}`
-      : `User request: ${prompt}\nMood: ${mood}`;
+    const composedPrompt = existingText
+      ? `Write/improve a 2 to 4 line Hindi/Hinglish Shayari matching mood "${mood}". Request: ${prompt}\nExisting lines:\n${existingText}\nPut the Shayari inside shayariDraft.`
+      : `Write an original 2 to 4 line Hindi/Hinglish Shayari matching mood "${mood}". Request: ${prompt}\nPut the Shayari inside shayariDraft.`;
 
-    try {
-      if (isRealSecret(openAiKey)) {
-        const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${openAiKey}`,
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-            temperature: 0.8,
-          }),
-          signal: AbortSignal.timeout(12000),
-        });
-        if (!upstream.ok) {
-          res.status(upstream.status).json({ configured: true, error: `AI provider returned HTTP ${upstream.status}.` });
-          return;
-        }
-        const data = (await upstream.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const raw = data.choices?.[0]?.message?.content || '{}';
-        const parsed = JSON.parse(raw);
-        res.json({ configured: true, provider: 'openai', draft: parsed });
-        return;
-      }
+    const result = await routeAiRequest({
+      uidScope,
+      conversationId: `shayari-${Date.now()}`,
+      message: composedPrompt,
+      history: [],
+      studioSummary: `Requested mood: ${mood}`,
+      preferredProvider: 'auto',
+      endpoint: 'shayari',
+    });
 
-      const upstream = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey!)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-            generationConfig: { responseMimeType: 'application/json' },
-          }),
-          signal: AbortSignal.timeout(12000),
-        }
-      );
-      if (!upstream.ok) {
-        res.status(upstream.status).json({ configured: true, error: `AI provider returned HTTP ${upstream.status}.` });
-        return;
-      }
-      const data = (await upstream.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const parsed = JSON.parse(raw);
-      res.json({ configured: true, provider: 'gemini', draft: parsed });
-    } catch (err: unknown) {
-      res.status(502).json({
-        configured: true,
-        error: err instanceof Error ? err.message : 'AI generation request failed.',
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        configured: result.errorCode !== 'NOT_CONFIGURED',
+        error: result.friendlyMessage,
       });
+      return;
     }
+
+    const draft = result.output?.shayariDraft || {
+      title: 'AI Shayari',
+      emotion: mood,
+      lines: result.output?.replyText || '',
+    };
+
+    res.json({
+      configured: true,
+      provider: result.provider,
+      draft,
+      usage: result.usage,
+    });
   });
 
   // Optional server-side WAV/audio -> MP3 (libmp3lame 192kbps) conversion

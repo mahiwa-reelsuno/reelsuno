@@ -42,6 +42,7 @@ import { buildKineticTypographyPlan } from './kineticDirector';
 import { ROYALTY_FREE_LIBRARY } from './musicEngine';
 import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
 import { answerWebsiteQuestion } from './websiteKnowledge';
+import { getFirebaseIdToken, syncAiUsageSummaryToCloud } from './firebaseOptional';
 
 export function createDefaultCreativePreferences(): CreativePreferencesState {
   return {
@@ -153,6 +154,10 @@ export interface AssistantResponse {
   musicLinks?: AssistantMusicLink[];
   suggestedAction?: AssistantExecutableSuggestion;
   shayariDraft?: AssistantShayariDraft;
+  providerLabel?: string;
+  navigationTarget?: DashboardSection;
+  isError?: boolean;
+  retryText?: string;
 }
 
 export interface CompanionContext {
@@ -167,11 +172,11 @@ export interface CompanionContext {
   favorites: FavoriteShayariItem[];
   feedbackList: UserFeedbackItem[];
   history: AssistantChatMessage[];
+  conversationId?: string;
   activeSection: DashboardSection;
   studioPanelMode: 'default' | 'timeline' | 'export';
   currentTime: number;
   uid: string | null;
-  signedInEmail: string | null;
   capabilities: ServerCapabilityStatus;
 }
 
@@ -1391,9 +1396,15 @@ export async function processCompanionMessage(
 
     try {
       const detected = detectEmotionFromText(input, ctx.project.emotion || 'romantic');
+      const idToken = ctx.uid ? await getFirebaseIdToken() : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
       const res = await fetch('/api/ai/shayari', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           prompt: input,
           mood: detected.emotion,
@@ -1403,6 +1414,12 @@ export async function processCompanionMessage(
       const payload = (await res.json()) as {
         error?: string;
         provider?: string;
+        usage?: {
+          model?: string;
+          inputTokens: number | null;
+          outputTokens: number | null;
+          totalTokens: number | null;
+        };
         draft?: {
           title?: string;
           emotion?: ReelEmotion;
@@ -1413,24 +1430,41 @@ export async function processCompanionMessage(
       };
       if (!res.ok || !payload.draft?.lines) {
         return {
-          replyText: payload.error || 'AI writing provider did not return a valid Shayari draft.',
+          replyText:
+            payload.error ||
+            (hinglish
+              ? 'Abhi Shayari generate nahi ho paayi. Dobara koshish karein.'
+              : 'AI writing provider did not return a valid Shayari draft.'),
           actionsApplied: [],
           pendingProposals: [],
+          isError: true,
+          retryText: input,
         };
       }
+      if (ctx.uid && payload.usage && payload.provider) {
+        syncAiUsageSummaryToCloud(ctx.uid, {
+          provider: payload.provider,
+          model: payload.usage.model || (payload.provider === 'openai' ? 'gpt-4o-mini' : 'gemini-helium'),
+          inputTokens: payload.usage.inputTokens,
+          outputTokens: payload.usage.outputTokens,
+          totalTokens: payload.usage.totalTokens,
+        }).catch(() => undefined);
+      }
+      const providerLabel = payload.provider === 'openai' ? 'OpenAI GPT' : 'Google Gemini';
       const draft: AssistantShayariDraft = {
         title: payload.draft.title || 'AI Shayari',
         emotion: payload.draft.emotion || detected.emotion,
         lines: payload.draft.lines,
         caption: payload.draft.caption,
         hashtags: Array.isArray(payload.draft.hashtags) ? payload.draft.hashtags : undefined,
-        providerLabel: payload.provider === 'openai' ? 'OpenAI GPT' : 'Google Gemini',
+        providerLabel,
       };
       return {
-        replyText: `${draft.lines}\n\n(${draft.providerLabel})`,
+        replyText: draft.lines,
         actionsApplied: [],
         pendingProposals: [],
         shayariDraft: draft,
+        providerLabel,
       };
     } catch {
       return {
@@ -1439,6 +1473,8 @@ export async function processCompanionMessage(
           : 'Could not reach the AI writing provider right now.',
         actionsApplied: [],
         pendingProposals: [],
+        isError: true,
+        retryText: input,
       };
     }
   }
@@ -1610,7 +1646,12 @@ export async function processCompanionMessage(
     };
   }
 
-  // 7. Website & Feature Knowledge Questions
+  // 7. If an external AI provider (Gemini / OpenAI) is configured, run genuine backend conversational AI
+  if (ctx.capabilities.aiProviderConfigured) {
+    return await callBackendConversationalAssistant(input, ctx, lang);
+  }
+
+  // 8. Offline / no-LLM fallback: Website & Feature Knowledge Questions
   const webAns = answerWebsiteQuestion({
     query: input,
     activeSection: ctx.activeSection,
@@ -1627,6 +1668,572 @@ export async function processCompanionMessage(
     };
   }
 
-  // 8. Execute real editor commands
-  return processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
+  // 9. Deterministic ReelSuno editor commands
+  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
+  if (cmdRes.actionsApplied.length > 0 || (cmdRes.failedParts && cmdRes.failedParts.length > 0)) {
+    return cmdRes;
+  }
+
+  // 10. Honest unavailable notice when user asks a conversational question without configured GPT/Gemini
+  return {
+    replyText: hinglish
+      ? 'Abhi server par AI conversation service (Gemini ya GPT) active nahi hai. Aap direct reel editing commands de sakte hain (jaise "Music 40% karo", "Golden glow lagao", "Mood sad kar do") ya Maker tab mein apni Shayari likhkar reel bana sakte hain.'
+      : 'AI chat (Gemini or GPT) is not currently active on this server. You can still issue direct editing commands (like "Lower music", "Apply Golden glow", or "Set mood to sad") or create your reel in Shayari Reel Maker.',
+    actionsApplied: [],
+    pendingProposals: [],
+  };
+}
+
+export interface BackendValidatedAction {
+  type: string;
+  templateId?: string;
+  emotion?: ReelEmotion;
+  animation?: TextAnimationStyle;
+  lineIndex?: number;
+  fontFamily?: HindiSubtitleFont;
+  fontSize?: number;
+  textColor?: string;
+  highlightColor?: string;
+  glowColor?: string;
+  lightSweep?: boolean;
+  textReflection?: boolean;
+  lensFlare?: boolean;
+  lightRays?: boolean;
+  glowBreathing?: boolean;
+  particleType?: ParticleKind;
+  effectIntensity?: number;
+  musicVolume?: number;
+  voiceVolume?: number;
+  autoDuck?: boolean;
+  trackId?: string;
+  duration?: VideoDuration;
+  transition?: SlideTransition;
+  textAlign?: TextAlignment;
+  title?: string;
+  lines?: string;
+  caption?: string;
+  hashtags?: string[];
+}
+
+export function applyStructuredActionsToProject(
+  actionsList: BackendValidatedAction[],
+  baseProject: ReelProject,
+  prefs: CreativePreferencesState
+): {
+  projectUpdater?: (prev: ReelProject) => ReelProject;
+  actionsApplied: AssistantActionApplied[];
+  failedParts: string[];
+  addedEffects: string[];
+  removedEffects: string[];
+} {
+  if (!Array.isArray(actionsList) || actionsList.length === 0) {
+    return { actionsApplied: [], failedParts: [], addedEffects: [], removedEffects: [] };
+  }
+
+  const actionsApplied: AssistantActionApplied[] = [];
+  const failedParts: string[] = [];
+  const addedEffects: string[] = [];
+  const removedEffects: string[] = [];
+
+  const updaters: Array<(prev: ReelProject) => ReelProject> = [];
+
+  for (const act of actionsList) {
+    switch (act.type) {
+      case 'apply_template': {
+        const tpl = REEL_TEMPLATES.find((t) => t.id === act.templateId);
+        if (!tpl && act.templateId !== 'ai-auto') {
+          failedParts.push(`Template "${act.templateId || 'unknown'}" was not found.`);
+          break;
+        }
+        actionsApplied.push({
+          id: `ai-tpl-${Date.now()}-${actionsApplied.length}`,
+          label: tpl ? `Applied "${tpl.name}" template` : 'Switched to AI Auto template',
+        });
+        updaters.push((prev) => {
+          const chosenEmotion = tpl ? tpl.emotion : prev.emotion || 'romantic';
+          const resolved = getBuiltInTemplateById(act.templateId as ReelTemplateId, chosenEmotion);
+          const hasUserMedia = prev.slides.some(
+            (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
+          );
+          const nextSlides: ReelSlide[] = hasUserMedia
+            ? prev.slides
+            : [
+                {
+                  id: `tpl-${resolved.id}`,
+                  name: resolved.name,
+                  imageUrl: resolved.backdropUrl || '',
+                  mediaType: resolved.backdropUrl ? 'image' : 'gradient',
+                  gradientColors: resolved.gradientColors,
+                  duration: prev.duration,
+                  zoom: 1.06,
+                  panX: 0,
+                  panY: 0,
+                  fitMode: 'cover',
+                  effect: 'zoom-in',
+                  transition: resolved.transition,
+                },
+              ];
+          return {
+            ...prev,
+            reelTemplate: (act.templateId as ReelTemplateId) || 'ai-auto',
+            emotion: chosenEmotion,
+            slides: nextSlides,
+            particleType: resolved.particleType,
+            effectIntensity: resolved.effectIntensity,
+            globalTransition: resolved.transition,
+            subtitleStyle: {
+              ...prev.subtitleStyle,
+              fontFamily: resolved.fontFamily,
+              textColor: resolved.textColor,
+              highlightColor: resolved.highlightColor,
+              glowColor: resolved.glowColor,
+              animation: resolved.animation,
+            },
+          };
+        });
+        break;
+      }
+
+      case 'set_emotion': {
+        if (!act.emotion || !(act.emotion in EMOTION_PRESETS)) {
+          failedParts.push('Requested mood was not recognized.');
+          break;
+        }
+        const preset = EMOTION_PRESETS[act.emotion];
+        actionsApplied.push({
+          id: `ai-em-${Date.now()}-${actionsApplied.length}`,
+          label: `Mood set to ${preset.label}`,
+        });
+        updaters.push((prev) => ({
+          ...prev,
+          emotion: act.emotion,
+          particleType: preset.particleType,
+          effectIntensity: preset.effectIntensity,
+          globalTransition: preset.transition,
+          subtitleStyle: {
+            ...prev.subtitleStyle,
+            textColor: preset.textColor,
+            highlightColor: preset.highlightColor,
+            glowColor: preset.glowColor,
+            animation: preset.animation,
+          },
+        }));
+        break;
+      }
+
+      case 'set_animation': {
+        if (!act.animation) break;
+        if (typeof act.lineIndex === 'number') {
+          const lines = splitShayariLines(baseProject.shayariText || '');
+          if (lines.length === 0 || act.lineIndex < 0 || act.lineIndex >= lines.length) {
+            failedParts.push(
+              `Could not animate line ${act.lineIndex + 1} because your Shayari has ${lines.length} line(s).`
+            );
+            break;
+          }
+          actionsApplied.push({
+            id: `ai-lanim-${Date.now()}-${actionsApplied.length}`,
+            label: `Line ${act.lineIndex + 1} animation set to ${act.animation}`,
+          });
+          const idxTarget = act.lineIndex;
+          const anim = act.animation;
+          const motion = mapAnimationToKineticMotion(anim);
+          updaters.push((prev) => {
+            const baseScenes =
+              prev.scenePlan && prev.scenePlan.length > 0
+                ? prev.scenePlan
+                : buildRuleBasedScenePlan({
+                    shayariText: prev.shayariText,
+                    durationSec: prev.duration,
+                    overrideEmotion: prev.emotion,
+                    preferences: prefs,
+                  });
+            const baseKinetic =
+              prev.kineticPlan && prev.kineticPlan.length > 0
+                ? prev.kineticPlan
+                : buildKineticTypographyPlan({
+                    shayariText: prev.shayariText,
+                    durationSec: prev.duration,
+                    overrideEmotion: prev.emotion,
+                  });
+            const baseSubs =
+              prev.subtitles && prev.subtitles.length > 0
+                ? prev.subtitles
+                : scenePlanToSubtitleCues(baseScenes, prev.duration);
+            return {
+              ...prev,
+              scenePlan: baseScenes.map((s, idx) => (idx === idxTarget ? { ...s, animation: anim } : s)),
+              subtitles: baseSubs.map((s, idx) => (idx === idxTarget ? { ...s, animation: anim } : s)),
+              kineticPlan: baseKinetic.map((k, idx) =>
+                idx === idxTarget
+                  ? { ...k, words: k.words.map((w) => ({ ...w, motionType: motion, stillHold: false })) }
+                  : k
+              ),
+            };
+          });
+        } else {
+          const anim = act.animation;
+          actionsApplied.push({
+            id: `ai-anim-${Date.now()}-${actionsApplied.length}`,
+            label: `Text animation set to ${anim}`,
+          });
+          updaters.push((prev) => ({
+            ...prev,
+            subtitleStyle: { ...prev.subtitleStyle, animation: anim },
+          }));
+        }
+        break;
+      }
+
+      case 'set_font': {
+        if (!act.fontFamily) break;
+        const fnt = act.fontFamily;
+        actionsApplied.push({ id: `ai-fnt-${Date.now()}-${actionsApplied.length}`, label: `Font set to ${fnt}` });
+        updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, fontFamily: fnt } }));
+        break;
+      }
+
+      case 'set_font_size': {
+        if (typeof act.fontSize !== 'number') break;
+        const fs = act.fontSize;
+        actionsApplied.push({ id: `ai-fs-${Date.now()}-${actionsApplied.length}`, label: `Text size set to ${fs}px` });
+        updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, fontSize: fs } }));
+        break;
+      }
+
+      case 'set_colors': {
+        actionsApplied.push({ id: `ai-col-${Date.now()}-${actionsApplied.length}`, label: 'Updated text glow & highlight colors' });
+        updaters.push((prev) => ({
+          ...prev,
+          subtitleStyle: {
+            ...prev.subtitleStyle,
+            ...(act.textColor ? { textColor: act.textColor } : {}),
+            ...(act.highlightColor ? { highlightColor: act.highlightColor } : {}),
+            ...(act.glowColor ? { glowColor: act.glowColor } : {}),
+          },
+        }));
+        break;
+      }
+
+      case 'set_visual_effects': {
+        actionsApplied.push({ id: `ai-vfx-${Date.now()}-${actionsApplied.length}`, label: 'Updated visual effects' });
+        for (const k of ['lightSweep', 'textReflection', 'lensFlare', 'lightRays', 'glowBreathing'] as const) {
+          if (act[k] === true) addedEffects.push(`vfx:${k}`);
+          if (act[k] === false) removedEffects.push(`vfx:${k}`);
+        }
+        if (act.particleType) addedEffects.push(`particle:${act.particleType}`);
+        updaters.push((prev) => ({
+          ...prev,
+          ...(act.particleType ? { particleType: act.particleType } : {}),
+          ...(typeof act.effectIntensity === 'number' ? { effectIntensity: act.effectIntensity } : {}),
+          visualEffects: {
+            ...(prev.visualEffects || {}),
+            ...(typeof act.lightSweep === 'boolean' ? { lightSweep: act.lightSweep } : {}),
+            ...(typeof act.textReflection === 'boolean' ? { textReflection: act.textReflection } : {}),
+            ...(typeof act.lensFlare === 'boolean' ? { lensFlare: act.lensFlare } : {}),
+            ...(typeof act.lightRays === 'boolean' ? { lightRays: act.lightRays } : {}),
+            ...(typeof act.glowBreathing === 'boolean' ? { glowBreathing: act.glowBreathing } : {}),
+          },
+        }));
+        break;
+      }
+
+      case 'set_audio_mix': {
+        if (act.trackId) {
+          const track = ROYALTY_FREE_LIBRARY.find((t) => t.id === act.trackId);
+          if (!track) {
+            failedParts.push(`Audio track "${act.trackId}" was not found in the built-in library.`);
+          } else {
+            actionsApplied.push({
+              id: `ai-trk-${Date.now()}-${actionsApplied.length}`,
+              label: `Music set to ${track.title}`,
+            });
+            updaters.push((prev) => ({
+              ...prev,
+              music: {
+                ...prev.music,
+                source: 'library',
+                trackId: track.id,
+                title: track.title,
+                category: track.category,
+                detectedBpm: track.bpm,
+                sourceLabel: track.sourceLabel,
+                licenseInfo: track.licenseInfo,
+                attribution: track.attribution,
+                uploadedDataUrl: undefined,
+              },
+            }));
+          }
+        }
+        if (typeof act.musicVolume === 'number') {
+          if (baseProject.music.source === 'none' && !act.trackId) {
+            failedParts.push('No background music track is selected yet.');
+          } else {
+            actionsApplied.push({
+              id: `ai-mvol-${Date.now()}-${actionsApplied.length}`,
+              label: `Music volume set to ${act.musicVolume}%`,
+            });
+            const mv = act.musicVolume;
+            updaters.push((prev) => ({ ...prev, music: { ...prev.music, volume: mv } }));
+          }
+        }
+        if (typeof act.voiceVolume === 'number' || typeof act.autoDuck === 'boolean') {
+          if (baseProject.voiceover.source === 'none') {
+            failedParts.push('No voice recording is attached yet — upload a voice file to adjust voice balance.');
+          } else {
+            if (typeof act.voiceVolume === 'number') {
+              actionsApplied.push({
+                id: `ai-vvol-${Date.now()}-${actionsApplied.length}`,
+                label: `Voice volume set to ${act.voiceVolume}%`,
+              });
+              const vv = act.voiceVolume;
+              updaters.push((prev) => ({ ...prev, voiceover: { ...prev.voiceover, volume: vv } }));
+            }
+            if (typeof act.autoDuck === 'boolean') {
+              actionsApplied.push({
+                id: `ai-duck-${Date.now()}-${actionsApplied.length}`,
+                label: act.autoDuck ? 'Auto-ducking enabled' : 'Auto-ducking disabled',
+              });
+              const duck = act.autoDuck;
+              updaters.push((prev) => ({ ...prev, music: { ...prev.music, autoDuckWhenVoicePlays: duck } }));
+            }
+          }
+        }
+        break;
+      }
+
+      case 'set_duration': {
+        if (!act.duration) break;
+        const dur = act.duration;
+        actionsApplied.push({ id: `ai-dur-${Date.now()}-${actionsApplied.length}`, label: `Duration set to ${dur}s` });
+        updaters.push((prev) => {
+          if (!prev.shayariText.trim()) return { ...prev, duration: dur };
+          const scenes = buildRuleBasedScenePlan({
+            shayariText: prev.shayariText,
+            durationSec: dur,
+            overrideEmotion: prev.emotion,
+            preferences: prefs,
+          });
+          return {
+            ...prev,
+            duration: dur,
+            scenePlan: scenes,
+            subtitles: scenePlanToSubtitleCues(scenes, dur),
+          };
+        });
+        break;
+      }
+
+      case 'set_transition': {
+        if (!act.transition) break;
+        const tr = act.transition;
+        actionsApplied.push({ id: `ai-tr-${Date.now()}-${actionsApplied.length}`, label: `Transition set to ${tr}` });
+        updaters.push((prev) => ({
+          ...prev,
+          globalTransition: tr,
+          slides: prev.slides.map((s) => ({ ...s, transition: tr })),
+        }));
+        break;
+      }
+
+      case 'set_text_align': {
+        if (!act.textAlign) break;
+        const al = act.textAlign;
+        actionsApplied.push({ id: `ai-al-${Date.now()}-${actionsApplied.length}`, label: `Alignment set to ${al}` });
+        updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, textAlign: al } }));
+        break;
+      }
+
+      case 'set_shayari': {
+        if (!act.lines) break;
+        actionsApplied.push({ id: `ai-sh-${Date.now()}-${actionsApplied.length}`, label: 'Updated active reel Shayari' });
+        updaters.push((prev) => {
+          const nextText = act.lines!;
+          const scenes = buildRuleBasedScenePlan({
+            shayariText: nextText,
+            durationSec: prev.duration,
+            overrideEmotion: act.emotion || prev.emotion,
+            preferences: prefs,
+          });
+          const kineticPlan = buildKineticTypographyPlan({
+            shayariText: nextText,
+            durationSec: prev.duration,
+            overrideEmotion: act.emotion || prev.emotion,
+            audioAnalysis: prev.audioAnalysis,
+            speechSegments: prev.voiceover.detectedSegments,
+          });
+          return {
+            ...prev,
+            ...(act.title ? { title: act.title } : {}),
+            shayariText: nextText,
+            ...(act.emotion ? { emotion: act.emotion } : {}),
+            ...(act.caption ? { caption: act.caption } : {}),
+            ...(act.hashtags?.length ? { hashtags: act.hashtags } : {}),
+            scenePlan: scenes,
+            kineticPlan,
+            subtitles: scenePlanToSubtitleCues(scenes, prev.duration, '', prev.voiceover.detectedSegments),
+          };
+        });
+        break;
+      }
+    }
+  }
+
+  if (updaters.length === 0) {
+    return { actionsApplied: [], failedParts, addedEffects, removedEffects };
+  }
+
+  const projectUpdater = (prev: ReelProject): ReelProject => {
+    let curr = prev;
+    for (const fn of updaters) {
+      curr = fn(curr);
+    }
+    return curr;
+  };
+
+  return { projectUpdater, actionsApplied, failedParts, addedEffects, removedEffects };
+}
+
+function buildSanitizedStudioSummary(ctx: CompanionContext): string {
+  const p = ctx.project;
+  const userProjects = ctx.projects.filter((pr) => !pr.isDemo).slice(0, 5);
+  const voiceSummary =
+    p.voiceover.source === 'none'
+      ? 'none attached'
+      : `${p.voiceover.label || 'voice'} (${Math.round(p.voiceover.durationSec || 0)}s, vol ${p.voiceover.volume}%)`;
+  const musicSummary =
+    p.music.source === 'none'
+      ? 'muted/none'
+      : `${p.music.title} (${p.music.category}, vol ${p.music.volume}%)`;
+
+  return [
+    `Active reel title: "${p.title || 'Untitled'}"`,
+    `Active Shayari:\n${(p.shayariText || '(empty)').slice(0, 1200)}`,
+    `Mood: ${p.emotion || 'romantic'} | Template: ${p.reelTemplate || 'ai-auto'} | Duration: ${p.duration}s | Resolution: ${p.resolution}`,
+    `Text style: font ${p.subtitleStyle.fontFamily}, size ${p.subtitleStyle.fontSize}px, animation ${p.subtitleStyle.animation || 'glow'}, particles ${p.particleType || 'none'}`,
+    `Audio: music ${musicSummary} | voice ${voiceSummary}`,
+    userProjects.length > 0
+      ? `Recent saved projects: ${userProjects.map((pr) => `"${pr.title}" (${pr.emotion || 'custom'})`).join(', ')}`
+      : 'Saved projects: none yet',
+  ].join('\n');
+}
+
+async function callBackendConversationalAssistant(
+  input: string,
+  ctx: CompanionContext,
+  lang: UserLangStyle
+): Promise<AssistantResponse> {
+  const hinglish = lang !== 'english';
+  try {
+    const idToken = ctx.uid ? await getFirebaseIdToken() : null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+
+    const resp = await fetch('/api/ai/assistant', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversationId: ctx.conversationId || 'default',
+        message: input,
+        history: ctx.history.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+        studioSummary: buildSanitizedStudioSummary(ctx),
+        preferredProvider: 'auto',
+      }),
+    });
+
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      provider?: 'gemini' | 'openai';
+      model?: string;
+      error?: string;
+      code?: string;
+      usage?: {
+        inputTokens: number | null;
+        outputTokens: number | null;
+        totalTokens: number | null;
+      };
+      output?: {
+        replyText?: string;
+        actions?: BackendValidatedAction[];
+        shayariDraft?: {
+          title: string;
+          emotion: ReelEmotion;
+          lines: string;
+          caption?: string;
+          hashtags?: string[];
+        } | null;
+        navigationTarget?: DashboardSection | null;
+      };
+    };
+
+    if (!resp.ok || !data.ok || !data.output?.replyText) {
+      return {
+        replyText:
+          data.error ||
+          (hinglish
+            ? 'Abhi assistant se jawab nahi mil paaya. Kripya thodi der baad dobara koshish karein.'
+            : 'The assistant could not complete that request right now. Please try again in a moment.'),
+        actionsApplied: [],
+        pendingProposals: [],
+        isError: true,
+        retryText: input,
+      };
+    }
+
+    const applied = applyStructuredActionsToProject(
+      data.output.actions || [],
+      ctx.project,
+      ctx.preferences
+    );
+
+    if (ctx.uid && data.usage && data.provider && data.model) {
+      syncAiUsageSummaryToCloud(ctx.uid, {
+        provider: data.provider,
+        model: data.model,
+        inputTokens: data.usage.inputTokens,
+        outputTokens: data.usage.outputTokens,
+        totalTokens: data.usage.totalTokens,
+      }).catch(() => undefined);
+    }
+
+    const providerLabel = data.provider === 'openai' ? 'OpenAI GPT' : 'Google Gemini';
+    let replyText = data.output.replyText;
+    if (applied.failedParts.length > 0) {
+      replyText = `${replyText}\n\n${applied.failedParts.join('\n')}`;
+    }
+
+    return {
+      replyText,
+      projectUpdater: applied.projectUpdater,
+      actionsApplied: applied.actionsApplied,
+      pendingProposals: [],
+      failedParts: applied.failedParts,
+      addedEffects: applied.addedEffects,
+      removedEffects: applied.removedEffects,
+      shayariDraft: data.output.shayariDraft
+        ? {
+            title: data.output.shayariDraft.title,
+            emotion: data.output.shayariDraft.emotion,
+            lines: data.output.shayariDraft.lines,
+            caption: data.output.shayariDraft.caption,
+            hashtags: data.output.shayariDraft.hashtags,
+            providerLabel,
+          }
+        : undefined,
+      navigationTarget: data.output.navigationTarget || undefined,
+      providerLabel,
+    };
+  } catch {
+    return {
+      replyText: hinglish
+        ? 'Network ya server issue ki wajah se assistant abhi connect nahi ho paaya. Dobara try karein.'
+        : 'Could not reach the assistant right now. Please check your connection and try again.',
+      actionsApplied: [],
+      pendingProposals: [],
+      isError: true,
+      retryText: input,
+    };
+  }
 }

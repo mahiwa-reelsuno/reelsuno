@@ -626,6 +626,14 @@ export interface AssistantShayariDraft {
   providerLabel: string;
 }
 
+export interface AssistantAttachmentInfo {
+  id: string;
+  kind: 'shayari-file' | 'audio-file';
+  name: string;
+  targetTrack?: 'voice' | 'music';
+  sizeLabel?: string;
+}
+
 export interface AssistantChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -636,7 +644,20 @@ export interface AssistantChatMessage {
   musicLinks?: AssistantMusicLink[];
   suggestedAction?: AssistantExecutableSuggestion;
   shayariDraft?: AssistantShayariDraft;
+  attachment?: AssistantAttachmentInfo;
+  providerLabel?: string;
+  isError?: boolean;
+  retryText?: string;
   createdAt: string;
+}
+
+export interface AssistantConversation {
+  id: string;
+  ownerScope?: string;
+  title: string;
+  messages: AssistantChatMessage[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ServerCapabilityStatus {
@@ -648,6 +669,10 @@ export interface ServerCapabilityStatus {
   youtubeApiConfigured?: boolean;
   aiProviderConfigured?: boolean;
   aiProviderName?: 'gemini' | 'openai' | null;
+  geminiConfigured?: boolean;
+  openaiConfigured?: boolean;
+  chatgptOAuthSupported?: boolean;
+  chatgptOAuthNote?: string;
 }
 
 export interface StudioPreferences {

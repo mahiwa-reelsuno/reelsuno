@@ -1,19 +1,25 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
   FileText,
+  History,
   Loader2,
+  Mic,
+  MicOff,
+  Paperclip,
+  Plus,
+  RotateCcw,
   Send,
   Sparkles,
-  ThumbsDown,
-  ThumbsUp,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
 import type {
   AssistantChatMessage,
+  AssistantConversation,
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
@@ -28,13 +34,14 @@ import type {
   ServerCapabilityStatus,
   UserFeedbackItem,
 } from '../../types/reel';
+import { type CompanionContext, processCompanionMessage } from '../../lib/assistantEngine';
 import {
-  type CompanionContext,
-  getTransparentDirectorSummary,
-  processCompanionMessage,
-} from '../../lib/assistantEngine';
-import { getContextSuggestedQuestions } from '../../lib/websiteKnowledge';
-import { resolveMemoryAwareDirectorRecommendations } from '../../lib/learningEngine';
+  analyzeMusicBuffer,
+  analyzeVoiceBuffer,
+  decodeAudioFileToBuffer,
+} from '../../lib/audioAnalyzer';
+import { buildRuleBasedScenePlan, scenePlanToSubtitleCues } from '../../lib/creativeDirector';
+import { buildKineticTypographyPlan } from '../../lib/kineticDirector';
 
 interface CreativeAssistantSectionProps {
   project: ReelProject;
@@ -52,7 +59,6 @@ interface CreativeAssistantSectionProps {
   studioPanelMode: 'default' | 'timeline' | 'export';
   currentTime: number;
   uid: string | null;
-  signedInEmail: string | null;
   capabilities: ServerCapabilityStatus;
   onApproveProposal: (proposal: PendingPreferenceProposal) => void;
   onRecordLearningEvent?: (params: {
@@ -62,20 +68,53 @@ interface CreativeAssistantSectionProps {
     addedEffects?: string[];
     source: string;
   }) => void;
-  history: AssistantChatMessage[];
-  onHistoryChange: (messages: AssistantChatMessage[]) => void;
-  onSubmitFeedback: (item: UserFeedbackItem) => void;
-  onOpenMaker: () => void;
+  conversations: AssistantConversation[];
+  activeConversationId: string;
+  onSelectConversation: (conversationId: string) => void;
+  onCreateNewChat: () => void;
+  onDeleteConversation: (conversationId: string) => void;
+  onUpdateActiveMessages: (messages: AssistantChatMessage[]) => void;
+  onNavigateSection?: (section: DashboardSection) => void;
 }
 
-const GENERAL_EDIT_PROMPTS = [
-  'Apply Royal Rajasthan template',
-  'Golden glow aur light sweep lagao',
-  'Music thoda kam karo',
-  'Music ko voice ke neeche rakho',
-  'Letter by letter animation lagao',
-  'Sad rain effect lagao',
-];
+interface SpeechRecognitionAlternativeLike {
+  transcript?: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  0?: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+const MAX_TEXT_FILE_BYTES = 256 * 1024;
+const MAX_AUDIO_FILE_BYTES = 18 * 1024 * 1024;
 
 export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> = ({
   project,
@@ -93,50 +132,142 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   studioPanelMode,
   currentTime,
   uid,
-  signedInEmail,
   capabilities,
   onApproveProposal,
   onRecordLearningEvent,
-  history,
-  onHistoryChange,
-  onSubmitFeedback,
-  onOpenMaker,
+  conversations,
+  activeConversationId,
+  onSelectConversation,
+  onCreateNewChat,
+  onDeleteConversation,
+  onUpdateActiveMessages,
+  onNavigateSection,
 }) => {
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [composerError, setComposerError] = useState('');
+  const [pendingAudioFile, setPendingAudioFile] = useState<File | null>(null);
+  const [isProcessingAttachment, setIsProcessingAttachment] = useState(false);
+
+  // Voice-to-text is strictly opt-in (OFF by default, never auto-starts)
+  const [speechOptInEnabled, setSpeechOptInEnabled] = useState(false);
+  const [speechLang, setSpeechLang] = useState<'hi-IN' | 'en-IN'>('hi-IN');
+
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [approvedIds, setApprovedIds] = useState<Record<string, boolean>>({});
   const [appliedSuggestionIds, setAppliedSuggestionIds] = useState<Record<string, boolean>>({});
   const [appliedDraftIds, setAppliedDraftIds] = useState<Record<string, boolean>>({});
-  const [feedbackNote, setFeedbackNote] = useState('');
-  const [feedbackSavedMsg, setFeedbackSavedMsg] = useState('');
+
   const endRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
 
-  const summary = getTransparentDirectorSummary(project);
-  const memoryRec = resolveMemoryAwareDirectorRecommendations({
-    shayariText: project.shayariText,
-    explicitEmotion: summary.detectedEmotion,
-    explicitTemplateId: project.reelTemplate,
-    learningEnabled: preferences.learningEnabled,
-    individualMemory,
-    globalIntelligence,
-  });
+  const activeConversation = conversations.find((c) => c.id === activeConversationId) || conversations[0];
+  const messages: AssistantChatMessage[] = activeConversation?.messages || [];
 
-  const quickPrompts = useMemo(() => {
-    const contextQs = getContextSuggestedQuestions({
-      activeSection,
-      studioPanelMode,
-      project,
-    });
-    return Array.from(new Set([...contextQs, ...GENERAL_EDIT_PROMPTS])).slice(0, 8);
-  }, [activeSection, studioPanelMode, project]);
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore cleanup errors
+      }
+      recognitionRef.current = null;
+    };
+  }, []);
 
-  const handleSend = async (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
-    if (!text || isSending) return;
+  const scrollToBottom = () => {
+    window.setTimeout(() => {
+      endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 50);
+  };
 
-    if (!overrideText) setInput('');
+  const stopSpeechRecognition = () => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore stop errors
+    }
+    recognitionRef.current = null;
+    setSpeechOptInEnabled(false);
+  };
+
+  const handleToggleSpeechInput = () => {
+    if (speechOptInEnabled) {
+      stopSpeechRecognition();
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setComposerError('Voice input is not supported in this browser. Please type your message.');
+      return;
+    }
+
+    setComposerError('');
+    try {
+      const rec = new Ctor();
+      rec.lang = speechLang;
+      rec.continuous = true;
+      rec.interimResults = true;
+      const prefix = input.trim();
+      let finalized = prefix ? `${prefix} ` : '';
+
+      rec.onresult = (ev) => {
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const phrase = ev.results[i]?.[0]?.transcript || '';
+          if (ev.results[i]?.isFinal) {
+            finalized += `${phrase.trim()} `;
+          } else {
+            interim += phrase;
+          }
+        }
+        setInput(`${finalized}${interim}`.trimStart());
+      };
+
+      rec.onerror = () => {
+        setSpeechOptInEnabled(false);
+        recognitionRef.current = null;
+        setComposerError('Could not access microphone for voice input.');
+      };
+
+      rec.onend = () => {
+        setSpeechOptInEnabled(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+      setSpeechOptInEnabled(true);
+    } catch {
+      setSpeechOptInEnabled(false);
+      setComposerError('Could not start voice dictation.');
+    }
+  };
+
+  const sendMessage = async (textOverride?: string) => {
+    const trimmed = (textOverride ?? input).trim();
+    if (!trimmed || isSending) return;
+
+    if (speechOptInEnabled) {
+      stopSpeechRecognition();
+    }
+
+    setComposerError('');
+    if (!textOverride) setInput('');
     setIsSending(true);
+
+    const userMsg: AssistantChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      text: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistoryWithUser = [...messages, userMsg];
+    onUpdateActiveMessages(nextHistoryWithUser);
+    scrollToBottom();
 
     try {
       const ctx: CompanionContext = {
@@ -150,16 +281,16 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
         savedMusicTracks,
         favorites,
         feedbackList,
-        history,
+        history: nextHistoryWithUser,
+        conversationId: activeConversationId,
         activeSection,
         studioPanelMode,
         currentTime,
         uid,
-        signedInEmail,
         capabilities,
       };
 
-      const res = await processCompanionMessage(text, ctx);
+      const res = await processCompanionMessage(trimmed, ctx);
 
       if (res.projectUpdater) {
         const nextProject = res.projectUpdater(project);
@@ -170,203 +301,396 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             eventType: 'manual_edit',
             addedEffects: res.addedEffects,
             removedEffects: res.removedEffects,
-            source: 'CreativeAssistant-Command',
+            source: 'CreativeAssistant-Chat',
           });
         }
       }
 
-      const userMsg: AssistantChatMessage = {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        text,
-        createdAt: new Date().toISOString(),
-      };
-
-      const botMsg: AssistantChatMessage = {
-        id: `a-${Date.now() + 1}`,
+      const assistantMsg: AssistantChatMessage = {
+        id: `asst-${Date.now() + 1}`,
         role: 'assistant',
         text: res.replyText,
-        reason: res.reason,
-        actionsApplied: res.actionsApplied,
-        pendingProposals: res.pendingProposals,
+        actionsApplied: res.actionsApplied.length > 0 ? res.actionsApplied : undefined,
+        pendingProposals: res.pendingProposals.length > 0 ? res.pendingProposals : undefined,
         musicLinks: res.musicLinks,
         suggestedAction: res.suggestedAction,
         shayariDraft: res.shayariDraft,
+        providerLabel: res.providerLabel,
+        isError: res.isError,
+        retryText: res.retryText,
         createdAt: new Date().toISOString(),
       };
 
-      const next = [...history, userMsg, botMsg];
-      onHistoryChange(next);
-      window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      onUpdateActiveMessages([...nextHistoryWithUser, assistantMsg]);
+      scrollToBottom();
+    } catch {
+      const errorMsg: AssistantChatMessage = {
+        id: `asst-err-${Date.now() + 1}`,
+        role: 'assistant',
+        text: 'Could not complete that request right now. Please try again.',
+        isError: true,
+        retryText: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      onUpdateActiveMessages([...nextHistoryWithUser, errorMsg]);
+      scrollToBottom();
     } finally {
       setIsSending(false);
     }
   };
 
-  const handleSaveFeedback = (rating: UserFeedbackItem['rating'], tags: string[]) => {
-    onSubmitFeedback({
-      id: crypto.randomUUID(),
-      projectId: project.id,
-      projectTitle: project.title,
-      rating,
-      note: feedbackNote.trim(),
-      tags,
-      createdAt: new Date().toISOString(),
-    });
-    setFeedbackNote('');
-    setFeedbackSavedMsg('Feedback saved to your account memory.');
-    window.setTimeout(() => setFeedbackSavedMsg(''), 2500);
+  const handleAttachmentPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setComposerError('');
+    const lowerName = file.name.toLowerCase();
+    const isText =
+      lowerName.endsWith('.txt') || lowerName.endsWith('.md') || file.type.startsWith('text/');
+
+    if (isText) {
+      if (file.size > MAX_TEXT_FILE_BYTES) {
+        setComposerError('Text file is too large. Please upload a Shayari file under 256 KB.');
+        return;
+      }
+      setIsProcessingAttachment(true);
+      try {
+        const rawText = (await file.text()).trim().slice(0, 4000);
+        if (!rawText) {
+          setComposerError('The selected text file is empty.');
+          return;
+        }
+        onUpdateProject((prev) => {
+          const scenes = buildRuleBasedScenePlan({
+            shayariText: rawText,
+            durationSec: prev.duration,
+            overrideEmotion: prev.emotion,
+            preferences,
+          });
+          const kineticPlan = buildKineticTypographyPlan({
+            shayariText: rawText,
+            durationSec: prev.duration,
+            overrideEmotion: prev.emotion,
+            audioAnalysis: prev.audioAnalysis,
+            speechSegments: prev.voiceover.detectedSegments,
+          });
+          return {
+            ...prev,
+            shayariText: rawText,
+            scenePlan: scenes,
+            kineticPlan,
+            subtitles: scenePlanToSubtitleCues(
+              scenes,
+              prev.duration,
+              '',
+              prev.voiceover.detectedSegments
+            ),
+          };
+        });
+
+        const userMsg: AssistantChatMessage = {
+          id: `user-file-${Date.now()}`,
+          role: 'user',
+          text: `Attached Shayari from ${file.name}`,
+          attachment: {
+            id: `att-${Date.now()}`,
+            kind: 'shayari-file',
+            name: file.name,
+          },
+          createdAt: new Date().toISOString(),
+        };
+        const confirmMsg: AssistantChatMessage = {
+          id: `asst-file-${Date.now() + 1}`,
+          role: 'assistant',
+          text: `Your Shayari from "${file.name}" has been loaded into the active reel and synced with the preview.`,
+          actionsApplied: [{ id: `att-sh-${Date.now()}`, label: `Loaded Shayari from ${file.name}` }],
+          createdAt: new Date().toISOString(),
+        };
+        onUpdateActiveMessages([...messages, userMsg, confirmMsg]);
+        scrollToBottom();
+      } catch {
+        setComposerError('Could not read the selected text file.');
+      } finally {
+        setIsProcessingAttachment(false);
+      }
+      return;
+    }
+
+    const isAudio =
+      /\.(mp3|wav|m4a|ogg|aac|webm)$/i.test(lowerName) || file.type.startsWith('audio/');
+    if (!isAudio) {
+      setComposerError('Please choose a Shayari text file (.txt, .md) or audio file (.mp3, .wav, .m4a, .ogg).');
+      return;
+    }
+    if (file.size > MAX_AUDIO_FILE_BYTES) {
+      setComposerError('Audio file must be under 18 MB.');
+      return;
+    }
+
+    setPendingAudioFile(file);
+  };
+
+  const attachPendingAudioAs = async (target: 'voice' | 'music') => {
+    const file = pendingAudioFile;
+    if (!file || isProcessingAttachment) return;
+
+    setComposerError('');
+    setIsProcessingAttachment(true);
+    try {
+      const { audioBuffer, dataUrl } = await decodeAudioFileToBuffer(file);
+      if (target === 'voice') {
+        const wordCount = (project.shayariText || '').trim().split(/\s+/).filter(Boolean).length;
+        const voiceResult = analyzeVoiceBuffer(audioBuffer, wordCount);
+        onUpdateProject((prev) => ({
+          ...prev,
+          voiceover: {
+            ...prev.voiceover,
+            source: 'uploaded',
+            label: file.name,
+            audioDataUrl: dataUrl,
+            durationSec: voiceResult.durationSec,
+            startOffsetSec: prev.voiceover.startOffsetSec ?? 0,
+            speed: 1,
+            volume: Math.max(105, prev.voiceover.volume || 105),
+            detectedSegments: voiceResult.speechSegments,
+            speakingWpm: voiceResult.estimatedWpm,
+            overallToneLabel: voiceResult.overallToneLabel,
+          },
+          music: {
+            ...prev.music,
+            autoDuckWhenVoicePlays: true,
+          },
+        }));
+
+        const userMsg: AssistantChatMessage = {
+          id: `user-aud-${Date.now()}`,
+          role: 'user',
+          text: `Attached ${file.name} as Voiceover`,
+          attachment: {
+            id: `att-${Date.now()}`,
+            kind: 'audio-file',
+            name: file.name,
+            targetTrack: 'voice',
+          },
+          createdAt: new Date().toISOString(),
+        };
+        const confirmMsg: AssistantChatMessage = {
+          id: `asst-aud-${Date.now() + 1}`,
+          role: 'assistant',
+          text: `Voiceover "${file.name}" (${voiceResult.durationSec.toFixed(1)}s) is now attached to your active reel with background music auto-ducking enabled.`,
+          actionsApplied: [{ id: `att-v-${Date.now()}`, label: `Voiceover attached (${file.name})` }],
+          createdAt: new Date().toISOString(),
+        };
+        onUpdateActiveMessages([...messages, userMsg, confirmMsg]);
+      } else {
+        const musicResult = analyzeMusicBuffer(audioBuffer);
+        onUpdateProject((prev) => ({
+          ...prev,
+          audioAnalysis: musicResult,
+          music: {
+            ...prev.music,
+            source: 'uploaded',
+            title: file.name,
+            uploadedDataUrl: dataUrl,
+            trimStartSec: 0,
+            trimEndSec: Number(Math.min(musicResult.durationSec, prev.duration).toFixed(1)),
+            detectedBpm: musicResult.estimatedBpm,
+            beatTimes: musicResult.beatTimes,
+            moodEstimate: musicResult.moodEstimate,
+            sourceLabel: 'Uploaded Audio',
+            loop: prev.music.loop !== false,
+            fadeInSec: prev.music.fadeInSec ?? 0.65,
+            fadeOutSec: prev.music.fadeOutSec ?? 1.2,
+          },
+        }));
+
+        const userMsg: AssistantChatMessage = {
+          id: `user-mus-${Date.now()}`,
+          role: 'user',
+          text: `Attached ${file.name} as Background Music`,
+          attachment: {
+            id: `att-${Date.now()}`,
+            kind: 'audio-file',
+            name: file.name,
+            targetTrack: 'music',
+          },
+          createdAt: new Date().toISOString(),
+        };
+        const confirmMsg: AssistantChatMessage = {
+          id: `asst-mus-${Date.now() + 1}`,
+          role: 'assistant',
+          text: `Background music "${file.name}" (${musicResult.durationSec.toFixed(1)}s, ~${musicResult.estimatedBpm} BPM) is now loaded into your active reel.`,
+          actionsApplied: [{ id: `att-m-${Date.now()}`, label: `Music attached (${file.name})` }],
+          createdAt: new Date().toISOString(),
+        };
+        onUpdateActiveMessages([...messages, userMsg, confirmMsg]);
+      }
+
+      setPendingAudioFile(null);
+      scrollToBottom();
+    } catch {
+      setComposerError('Could not decode this audio file in your browser. Try MP3 or WAV.');
+    } finally {
+      setIsProcessingAttachment(false);
+    }
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-400" />
-            <span>Creative Companion · क्रिएटिव साथी</span>
-          </h2>
-          <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-            अपनी रील, पिछले प्रोजेक्ट्स, म्यूज़िक सुझाव या वेबसाइट के किसी भी टूल के बारे में हिंदी, Hinglish या English में पूछें।
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="relative flex flex-col h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-7.5rem)] min-h-[520px] rounded-2xl bg-[#0c0c0f] border border-white/10 overflow-hidden">
+      {/* Clean Chat Header */}
+      <div className="shrink-0 px-4 py-3 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
-            onClick={onOpenMaker}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-amber-400/35 bg-amber-500/12 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold cursor-pointer"
+            onClick={() => setShowHistoryDrawer((v) => !v)}
+            aria-label="Conversation history"
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+              showHistoryDrawer
+                ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
+                : 'border-white/12 bg-[#1a1a20] text-zinc-300 hover:text-white'
+            }`}
           >
-            Back to Reel Maker
+            <History className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden sm:inline">Chats</span>
           </button>
-          {history.length > 0 && (
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+            <span className="text-xs sm:text-sm font-semibold text-white truncate">
+              {activeConversation?.title || 'ReelSuno Creative Assistant'}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            onCreateNewChat();
+            setShowHistoryDrawer(false);
+          }}
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 font-bold text-xs cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>New Chat</span>
+        </button>
+      </div>
+
+      {/* Collapsible Conversation History Drawer */}
+      {showHistoryDrawer && (
+        <div className="absolute top-[53px] left-0 bottom-0 w-72 max-w-[85%] z-20 bg-[#121217] border-r border-white/12 shadow-2xl flex flex-col">
+          <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
+            <span className="text-xs font-semibold text-zinc-200">Conversations</span>
             <button
               type="button"
-              onClick={() => onHistoryChange([])}
-              className="min-h-[38px] px-3 py-2 rounded-lg border border-zinc-700 text-zinc-400 hover:text-white text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => setShowHistoryDrawer(false)}
+              aria-label="Close history"
+              className="p-1 text-zinc-400 hover:text-white cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Clear
+              <X className="w-4 h-4" />
             </button>
-          )}
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {conversations.map((conv) => {
+              const isActive = conv.id === activeConversationId;
+              return (
+                <div
+                  key={conv.id}
+                  className={`group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs transition-colors ${
+                    isActive
+                      ? 'bg-amber-500/18 border border-amber-400/40 text-white'
+                      : 'border border-transparent text-zinc-300 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectConversation(conv.id);
+                      setShowHistoryDrawer(false);
+                    }}
+                    className="flex-1 text-left truncate cursor-pointer py-0.5"
+                  >
+                    {conv.title || 'New Chat'}
+                  </button>
+                  {conversations.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteConversation(conv.id)}
+                      aria-label={`Delete ${conv.title}`}
+                      className="p-1 text-zinc-500 hover:text-rose-300 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Current Active Direction Insight */}
-      <div className="bg-[#141418] border border-amber-400/25 rounded-2xl p-4 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold text-amber-300">
-            Active Reel: {summary.emotionLabel} · {summary.templateName}
-          </span>
-          <span className="text-[11px] text-zinc-400">
-            {signedInEmail ? `Signed in: ${signedInEmail}` : 'Local guest session'}
-            {memoryRec.appliedRuleSource !== 'default'
-              ? ` · Learned style (${Math.round(memoryRec.topConfidence * 100)}%)`
-              : ''}
-          </span>
-        </div>
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-zinc-300">
-          {[...memoryRec.explanations, ...summary.reasons].slice(0, 4).map((r, idx) => (
-            <li key={idx}>• {r}</li>
-          ))}
-        </ul>
-      </div>
-
-      {/* Context-Aware Suggested Prompts */}
-      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4">
-        <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2.5">
-          Ask About Your Reels, Music, Website Tools or Direct Edits
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {quickPrompts.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              disabled={isSending}
-              onClick={() => handleSend(prompt)}
-              className="px-3 py-1.5 rounded-lg border border-white/10 bg-[#0c0c0f] hover:border-amber-400/40 text-xs text-zinc-200 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Chat Log */}
-      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4 flex flex-col min-h-[340px] max-h-[540px]">
-        <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-          {history.length === 0 && (
-            <div className="rounded-xl border border-dashed border-white/15 p-5 text-center text-sm text-zinc-400">
-              <p className="text-zinc-200 font-medium mb-1">नमस्ते! मैं आपका ReelSuno Creative Companion हूँ।</p>
-              <p className="text-xs">
-                Mujhse reel edits karwayein (&ldquo;Golden glow lagao&rdquo;, &ldquo;Music thoda kam karo&rdquo;), apni pichli reels aur music history poochhein, ya YouTube music links explore karein.
-              </p>
+      {/* Scrollable Chat Message Area */}
+      <div
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-4"
+        onClick={() => {
+          if (showHistoryDrawer) setShowHistoryDrawer(false);
+        }}
+      >
+        {messages.length === 0 ? (
+          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4 max-w-md mx-auto space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-zinc-950 shadow-lg shadow-orange-500/20">
+              <Sparkles className="w-6 h-6" />
             </div>
-          )}
-
-          {history.map((msg) => (
+            <h2 className="text-base sm:text-lg font-semibold text-white">
+              ReelSuno Creative Assistant
+            </h2>
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+              Apni Shayari, mood, music, transitions ya reel edits ke baare mein Hindi, Hinglish ya
+              English mein poochhein — main aapki active reel ko directly refine karne mein madad
+              karunga.
+            </p>
+          </div>
+        ) : (
+          messages.map((msg) => (
             <div
               key={msg.id}
-              className={`rounded-xl p-3.5 text-sm whitespace-pre-wrap ${
+              className={`rounded-2xl px-4 py-3 text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap ${
                 msg.role === 'user'
-                  ? 'ml-auto max-w-[85%] bg-amber-500/20 border border-amber-400/35 text-white'
-                  : 'mr-auto max-w-[92%] bg-[#0c0c0f] border border-white/10 text-zinc-200'
+                  ? 'ml-auto max-w-[85%] bg-amber-500/16 border border-amber-400/35 text-amber-50'
+                  : msg.isError
+                    ? 'mr-auto max-w-[92%] bg-rose-950/30 border border-rose-500/35 text-rose-100'
+                    : 'mr-auto max-w-[92%] bg-[#141418] border border-white/10 text-zinc-100'
               }`}
             >
-              <p className="leading-relaxed">{msg.text}</p>
+              {msg.attachment && (
+                <div className="mb-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/30 border border-amber-400/25 text-[11px] text-amber-200">
+                  <Paperclip className="w-3 h-3" />
+                  <span>{msg.attachment.name}</span>
+                </div>
+              )}
 
-              {msg.musicLinks && msg.musicLinks.length > 0 && (
-                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {msg.musicLinks.map((lnk, i) => (
-                    <a
-                      key={`${msg.id}-lnk-${i}`}
-                      href={lnk.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#15151b] hover:border-amber-400/45 px-3 py-2 text-xs text-amber-200"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium truncate">{lnk.title}</div>
-                        {lnk.subtitle && (
-                          <div className="text-[11px] text-zinc-400 truncate">{lnk.subtitle}</div>
-                        )}
-                      </div>
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                    </a>
+              <div>{msg.text}</div>
+
+              {msg.actionsApplied && msg.actionsApplied.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-white/8 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-emerald-300">
+                  {msg.actionsApplied.map((act) => (
+                    <span key={act.id} className="inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>{act.label}</span>
+                    </span>
                   ))}
                 </div>
               )}
 
-              {msg.suggestedAction && (
-                <div className="mt-3">
-                  {appliedSuggestionIds[msg.suggestedAction.id] ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
-                      <CheckCircle2 className="w-4 h-4" /> Suggestion Applied
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isSending}
-                      onClick={async () => {
-                        const sug = msg.suggestedAction!;
-                        setAppliedSuggestionIds((p) => ({ ...p, [sug.id]: true }));
-                        await handleSend(sug.commandText);
-                      }}
-                      className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 text-zinc-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Wand2 className="w-3.5 h-3.5" />
-                      <span>{msg.suggestedAction.label}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
               {msg.shayariDraft && (
-                <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-500/8 p-3 space-y-2">
-                  <p className="text-xs font-semibold text-amber-300">
-                    {msg.shayariDraft.title} · {msg.shayariDraft.providerLabel}
-                  </p>
-                  <p className="text-sm text-amber-100 whitespace-pre-wrap">{msg.shayariDraft.lines}</p>
+                <div className="mt-3 p-3 rounded-xl bg-[#0e0e12] border border-amber-400/30 space-y-2">
+                  <div className="text-[11px] font-semibold text-amber-300">
+                    {msg.shayariDraft.title}
+                  </div>
+                  <div className="text-xs sm:text-sm text-amber-100 whitespace-pre-wrap">
+                    {msg.shayariDraft.lines}
+                  </div>
                   {appliedDraftIds[msg.id] ? (
-                    <span className="inline-flex items-center gap-1 text-xs text-emerald-300 font-medium">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Added to Active Reel
                     </span>
                   ) : (
@@ -374,17 +698,40 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                       type="button"
                       onClick={() => {
                         const draft = msg.shayariDraft!;
-                        onUpdateProject((prev) => ({
-                          ...prev,
-                          title: draft.title || prev.title,
-                          shayariText: draft.lines,
-                          emotion: draft.emotion || prev.emotion,
-                          caption: draft.caption || prev.caption,
-                          hashtags: draft.hashtags?.length ? draft.hashtags : prev.hashtags,
-                        }));
+                        onUpdateProject((prev) => {
+                          const scenes = buildRuleBasedScenePlan({
+                            shayariText: draft.lines,
+                            durationSec: prev.duration,
+                            overrideEmotion: draft.emotion || prev.emotion,
+                            preferences,
+                          });
+                          const kineticPlan = buildKineticTypographyPlan({
+                            shayariText: draft.lines,
+                            durationSec: prev.duration,
+                            overrideEmotion: draft.emotion || prev.emotion,
+                            audioAnalysis: prev.audioAnalysis,
+                            speechSegments: prev.voiceover.detectedSegments,
+                          });
+                          return {
+                            ...prev,
+                            title: draft.title || prev.title,
+                            shayariText: draft.lines,
+                            emotion: draft.emotion || prev.emotion,
+                            caption: draft.caption || prev.caption,
+                            hashtags: draft.hashtags?.length ? draft.hashtags : prev.hashtags,
+                            scenePlan: scenes,
+                            kineticPlan,
+                            subtitles: scenePlanToSubtitleCues(
+                              scenes,
+                              prev.duration,
+                              '',
+                              prev.voiceover.detectedSegments
+                            ),
+                          };
+                        });
                         setAppliedDraftIds((p) => ({ ...p, [msg.id]: true }));
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-400 text-zinc-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5" />
                       <span>Use Shayari in Reel</span>
@@ -393,135 +740,276 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                 </div>
               )}
 
-              {msg.reason && (
-                <p className="text-[11px] text-zinc-400 mt-2 border-t border-white/8 pt-1.5">
-                  {msg.reason}
-                </p>
+              {msg.musicLinks && msg.musicLinks.length > 0 && (
+                <div className="mt-2.5 space-y-1.5">
+                  {msg.musicLinks.map((lnk, idx) => (
+                    <a
+                      key={`${msg.id}-lnk-${idx}`}
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1a1a20] hover:border-amber-400/45 px-3 py-2 text-xs text-amber-200 transition-colors"
+                    >
+                      <span className="truncate font-medium">
+                        {lnk.title}
+                        {lnk.subtitle ? ` — ${lnk.subtitle}` : ''}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {msg.suggestedAction && (
+                <div className="mt-2.5">
+                  {appliedSuggestionIds[msg.suggestedAction.id] ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Applied
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={async () => {
+                        const sug = msg.suggestedAction!;
+                        setAppliedSuggestionIds((p) => ({ ...p, [sug.id]: true }));
+                        await sendMessage(sug.commandText);
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>{msg.suggestedAction.label}</span>
+                    </button>
+                  )}
+                </div>
               )}
 
               {msg.pendingProposals && msg.pendingProposals.length > 0 && (
-                <div className="mt-3 space-y-2">
+                <div className="mt-2.5 space-y-1.5">
                   {msg.pendingProposals.map((prop) => {
-                    const isApproved = Boolean(approvedIds[prop.id]);
-                    const isDismissed = Boolean(dismissedIds[prop.id]);
-                    if (isDismissed) return null;
+                    if (dismissedIds[prop.id]) return null;
+                    if (approvedIds[prop.id]) {
+                      return (
+                        <span
+                          key={prop.id}
+                          className="inline-flex items-center gap-1 text-xs text-emerald-300 font-medium"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Saved {prop.label}
+                        </span>
+                      );
+                    }
                     return (
                       <div
                         key={prop.id}
-                        className="rounded-lg border border-amber-400/25 bg-amber-500/8 p-2.5 flex flex-wrap items-center justify-between gap-2"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-400/25 px-2.5 py-1.5"
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-amber-200">{prop.label}</p>
-                          <p className="text-[11px] text-zinc-300">
-                            {prop.summary}
-                            {prop.temporaryOnly ? ' (Marked temporary — review before saving.)' : ''}
-                          </p>
+                        <span className="text-xs text-amber-100 truncate">{prop.label}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onApproveProposal(prop);
+                              setApprovedIds((p) => ({ ...p, [prop.id]: true }));
+                            }}
+                            className="px-2.5 py-1 rounded bg-amber-400 text-zinc-950 font-semibold text-xs cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDismissedIds((p) => ({ ...p, [prop.id]: true }))}
+                            aria-label="Dismiss"
+                            className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        {isApproved ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-300 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Saved
-                          </span>
-                        ) : (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onApproveProposal(prop);
-                                setApprovedIds((p) => ({ ...p, [prop.id]: true }));
-                                onRecordLearningEvent?.({
-                                  project,
-                                  eventType: 'ai_suggestion_accepted',
-                                  source: 'CreativeAssistant-Approve',
-                                });
-                              }}
-                              className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
-                            >
-                              Approve &amp; Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDismissedIds((p) => ({ ...p, [prop.id]: true }));
-                                onRecordLearningEvent?.({
-                                  project,
-                                  eventType: 'ai_suggestion_rejected',
-                                  source: 'CreativeAssistant-Dismiss',
-                                });
-                              }}
-                              aria-label="Skip preference"
-                              className="p-1 rounded-md border border-zinc-600 text-zinc-400 hover:text-white cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
                 </div>
               )}
+
+              {msg.isError && msg.retryText && (
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => sendMessage(msg.retryText)}
+                    className="min-h-[32px] px-3 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-100 hover:bg-rose-500/30 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
+
+              {msg.role === 'assistant' && msg.providerLabel && !msg.isError && (
+                <div className="mt-2 text-[10px] text-zinc-500">{msg.providerLabel}</div>
+              )}
             </div>
-          ))}
-          <div ref={endRef} />
-        </div>
+          ))
+        )}
+
+        {isSending && (
+          <div className="mr-auto max-w-[200px] rounded-2xl px-4 py-2.5 bg-[#141418] border border-white/10 text-xs text-zinc-300 inline-flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+            <span>Thinking...</span>
+          </div>
+        )}
+
+        <div ref={endRef} />
+      </div>
+
+      {/* Bottom Composer Area */}
+      <div className="shrink-0 p-3 sm:p-4 border-t border-white/10 bg-[#141418] space-y-2.5">
+        {composerError && (
+          <div className="rounded-xl bg-rose-950/40 border border-rose-500/35 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{composerError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setComposerError('')}
+              aria-label="Dismiss error"
+              className="p-0.5 text-rose-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {pendingAudioFile && (
+          <div className="rounded-xl bg-[#1a1a22] border border-amber-400/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-amber-100 truncate max-w-full">
+              Attach <strong>{pendingAudioFile.name}</strong> to your active reel:
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isProcessingAttachment}
+                onClick={() => attachPendingAudioAs('voice')}
+                className="min-h-[32px] px-2.5 rounded-lg bg-amber-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isProcessingAttachment ? 'Attaching...' : 'Use as Voiceover'}
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingAttachment}
+                onClick={() => attachPendingAudioAs('music')}
+                className="min-h-[32px] px-2.5 rounded-lg border border-amber-400/40 bg-amber-500/15 text-amber-200 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Use as Background Music
+              </button>
+              <button
+                type="button"
+                disabled={isProcessingAttachment}
+                onClick={() => setPendingAudioFile(null)}
+                aria-label="Cancel audio attachment"
+                className="p-1.5 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {speechOptInEnabled && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-xs text-amber-200">
+            <span className="inline-flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />
+              <span>Voice input active ({speechLang === 'hi-IN' ? 'Hindi' : 'English'})</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const nextLang = speechLang === 'hi-IN' ? 'en-IN' : 'hi-IN';
+                setSpeechLang(nextLang);
+                stopSpeechRecognition();
+              }}
+              className="text-[11px] underline text-amber-300 cursor-pointer"
+            >
+              Switch to {speechLang === 'hi-IN' ? 'English' : 'Hindi'}
+            </button>
+          </div>
+        )}
+
+        {onNavigateSection && (
+          <input type="hidden" value={activeSection} readOnly />
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".txt,.md,.mp3,.wav,.m4a,.ogg,.aac"
+          onChange={handleAttachmentPicked}
+          className="hidden"
+        />
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleSend();
+            sendMessage();
           }}
-          className="mt-3 flex items-center gap-2"
+          className="flex items-end gap-2 rounded-2xl bg-[#0c0c0f] border border-white/15 focus-within:border-amber-400/60 p-2"
         >
-          <input
-            type="text"
+          <button
+            type="button"
+            disabled={isProcessingAttachment || isSending}
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach Shayari (.txt) or Audio (.mp3 / .wav)"
+            aria-label="Attach Shayari or audio file"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-amber-300 hover:bg-white/[0.05] cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            {isProcessingAttachment ? (
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+            ) : (
+              <Paperclip className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSpeechInput}
+            title={speechOptInEnabled ? 'Stop voice input' : 'Start opt-in voice input'}
+            aria-label={speechOptInEnabled ? 'Stop voice input' : 'Start voice input'}
+            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl cursor-pointer shrink-0 transition-colors ${
+              speechOptInEnabled
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/45'
+                : 'text-zinc-400 hover:text-amber-300 hover:bg-white/[0.05]'
+            }`}
+          >
+            {speechOptInEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          </button>
+
+          <textarea
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder='Ask anything or command an edit (e.g. "Meri last reel mein kaunsa music tha?")...'
-            className="flex-1 min-h-[44px] rounded-xl bg-[#0c0c0f] border border-white/15 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+              }
+            }}
+            placeholder="Message ReelSuno Assistant (Hindi, Hinglish, or English)..."
+            className="flex-1 min-h-[40px] max-h-32 py-2.5 px-2 bg-transparent text-xs sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none resize-none"
           />
+
           <button
             type="submit"
             disabled={!input.trim() || isSending}
-            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 disabled:opacity-45 text-zinc-950 text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            aria-label="Send message"
+            className="min-h-[40px] min-w-[44px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 disabled:opacity-40 text-zinc-950 font-bold inline-flex items-center justify-center cursor-pointer shrink-0"
           >
-            {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span className="hidden sm:inline">Send</span>
+            {isSending ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
           </button>
         </form>
-      </div>
-
-      {/* Feedback Memory Box */}
-      <div className="bg-[#141418] border border-white/10 rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Rate Current Reel Style</h3>
-            <p className="text-xs text-zinc-400">Save quick feedback so you can track what works best on your reels.</p>
-          </div>
-          {feedbackSavedMsg && <span className="text-xs text-emerald-300">{feedbackSavedMsg}</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={feedbackNote}
-            onChange={(e) => setFeedbackNote(e.target.value)}
-            placeholder="Optional note (e.g., Text size felt right for Instagram)..."
-            className="flex-1 min-w-[200px] min-h-[38px] rounded-lg bg-[#0c0c0f] border border-white/12 px-3 text-xs text-white placeholder:text-zinc-500"
-          />
-          <button
-            type="button"
-            onClick={() => handleSaveFeedback('love', ['loved-style'])}
-            className="min-h-[38px] px-3 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ThumbsUp className="w-3.5 h-3.5" /> Love It
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSaveFeedback('adjust', ['needs-tweak'])}
-            className="min-h-[38px] px-3 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ThumbsDown className="w-3.5 h-3.5" /> Needs Tweak
-          </button>
-        </div>
       </div>
     </div>
   );

@@ -92,11 +92,11 @@ export const WEBSITE_SECTIONS: WebsiteSectionDoc[] = [
     id: 'assistant',
     label: 'Creative Assistant',
     hindi: 'क्रिएटिव असिस्टेंट',
-    purpose: 'Full-page conversational studio assistant for editing the active reel in Hindi/Hinglish/English, approving reusable preferences, and rating reel styles.',
+    purpose: 'ChatGPT-style conversational assistant for Hindi, Hinglish, and English Shayari writing, reel direction, direct editor edits, attachment import, and conversation history.',
     keyControls: [
-      'Natural Hindi/Hinglish/English chat commands & recommendations',
-      'Approve & Save preference cards',
-      'Rate Current Reel Style (Love It / Needs Tweak) feedback box',
+      'Natural Hindi/Hinglish/English chat with New Chat & conversation history',
+      'Upload Shayari text (.txt/.md) or audio (.mp3/.wav/.m4a) directly in chat',
+      'Optional opt-in voice-to-text microphone input',
     ],
     aliases: ['assistant', 'chat', 'helper', 'ai'],
   },
@@ -192,7 +192,12 @@ export function getActualLimitationsSummary(capabilities: ServerCapabilityStatus
   const limits: string[] = [];
   if (!capabilities.aiProviderConfigured) {
     limits.push(
-      'External AI writing (GPT / Gemini) is not configured right now, so the assistant cannot write original AI-authored Shayari from scratch — it analyzes and animates the Shayari you paste or select.'
+      'External AI writing (GPT / Gemini) is not configured on the server right now, so open-ended AI chat and AI Shayari generation are unavailable — deterministic reel editing commands still work.'
+    );
+  }
+  if (capabilities.chatgptOAuthSupported === false) {
+    limits.push(
+      'Personal ChatGPT account sign-in is not available for third-party web apps (requires official OpenAI partner OAuth credentials).'
     );
   }
   if (!capabilities.youtubeApiConfigured) {
