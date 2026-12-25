@@ -154,10 +154,9 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   const [speechOptInEnabled, setSpeechOptInEnabled] = useState(false);
   const [speechLang, setSpeechLang] = useState<'hi-IN' | 'en-IN'>('hi-IN');
 
-  const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
-  const [approvedIds, setApprovedIds] = useState<Record<string, boolean>>({});
   const [appliedSuggestionIds, setAppliedSuggestionIds] = useState<Record<string, boolean>>({});
   const [appliedDraftIds, setAppliedDraftIds] = useState<Record<string, boolean>>({});
+  const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -539,13 +538,13 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   return (
     <div className="relative flex flex-col h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-7.5rem)] min-h-[520px] rounded-2xl bg-[#0c0c0f] border border-white/10 overflow-hidden">
       {/* Clean Chat Header */}
-      <div className="shrink-0 px-4 py-3 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="shrink-0 px-4 py-3 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setShowHistoryDrawer((v) => !v)}
             aria-label="Conversation history"
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
               showHistoryDrawer
                 ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
                 : 'border-white/12 bg-[#1a1a20] text-zinc-300 hover:text-white'
@@ -554,11 +553,18 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             <History className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Chats</span>
           </button>
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-            <span className="text-xs sm:text-sm font-semibold text-white truncate">
-              {activeConversation?.title || 'ReelSuno Creative Assistant'}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-zinc-950 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
             </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-white leading-tight truncate">
+                ReelSuno AI
+              </h2>
+              <p className="text-[11px] text-amber-300/80 leading-tight truncate">
+                Your Creative Companion
+              </p>
+            </div>
           </div>
         </div>
 
@@ -568,7 +574,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             onCreateNewChat();
             setShowHistoryDrawer(false);
           }}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 font-bold text-xs cursor-pointer shrink-0"
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 hover:brightness-105 text-zinc-950 font-semibold text-xs cursor-pointer shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>New Chat</span>
@@ -637,16 +643,15 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
       >
         {messages.length === 0 ? (
           <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4 max-w-md mx-auto space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-zinc-950 shadow-lg shadow-orange-500/20">
+            <div className="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/35 flex items-center justify-center text-amber-300">
               <Sparkles className="w-6 h-6" />
             </div>
             <h2 className="text-base sm:text-lg font-semibold text-white">
-              ReelSuno Creative Assistant
+              ReelSuno AI
             </h2>
             <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-              Apni Shayari, mood, music, transitions ya reel edits ke baare mein Hindi, Hinglish ya
-              English mein poochhein — main aapki active reel ko directly refine karne mein madad
-              karunga.
+              Apni Shayari, mood, music ya reel edits ke baare mein Hindi, Hinglish ya English mein
+              poochhein.
             </p>
           </div>
         ) : (
@@ -682,22 +687,86 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
               )}
 
               {msg.shayariDraft && (
-                <div className="mt-3 p-3 rounded-xl bg-[#0e0e12] border border-amber-400/30 space-y-2">
+                <div className="mt-3 p-3.5 rounded-xl bg-[#0e0e12] border border-amber-400/25 space-y-2">
                   <div className="text-[11px] font-semibold text-amber-300">
                     {msg.shayariDraft.title}
                   </div>
-                  <div className="text-xs sm:text-sm text-amber-100 whitespace-pre-wrap">
+                  <div className="text-xs sm:text-sm text-amber-50/95 whitespace-pre-wrap">
                     {msg.shayariDraft.lines}
                   </div>
                   {appliedDraftIds[msg.id] ? (
                     <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Added to Active Reel
                     </span>
+                  ) : confirmDraftId === msg.id ? (
+                    <div className="pt-1 space-y-2">
+                      <p className="text-xs text-amber-200/90">
+                        Your reel already has Shayari. Replace it with this one?
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const draft = msg.shayariDraft!;
+                            onUpdateProject((prev) => {
+                              const scenes = buildRuleBasedScenePlan({
+                                shayariText: draft.lines,
+                                durationSec: prev.duration,
+                                overrideEmotion: draft.emotion || prev.emotion,
+                                preferences,
+                              });
+                              const kineticPlan = buildKineticTypographyPlan({
+                                shayariText: draft.lines,
+                                durationSec: prev.duration,
+                                overrideEmotion: draft.emotion || prev.emotion,
+                                audioAnalysis: prev.audioAnalysis,
+                                speechSegments: prev.voiceover.detectedSegments,
+                              });
+                              return {
+                                ...prev,
+                                title: draft.title || prev.title,
+                                shayariText: draft.lines,
+                                emotion: draft.emotion || prev.emotion,
+                                caption: draft.caption || prev.caption,
+                                hashtags: draft.hashtags?.length ? draft.hashtags : prev.hashtags,
+                                scenePlan: scenes,
+                                kineticPlan,
+                                subtitles: scenePlanToSubtitleCues(
+                                  scenes,
+                                  prev.duration,
+                                  '',
+                                  prev.voiceover.detectedSegments
+                                ),
+                              };
+                            });
+                            setConfirmDraftId(null);
+                            setAppliedDraftIds((p) => ({ ...p, [msg.id]: true }));
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs cursor-pointer"
+                        >
+                          Yes, replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDraftId(null)}
+                          className="min-h-[34px] px-3 rounded-lg border border-white/15 text-zinc-300 hover:text-white text-xs cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => {
                         const draft = msg.shayariDraft!;
+                        const hasExisting =
+                          project.shayariText.trim().length > 0 &&
+                          project.shayariText.trim() !== draft.lines.trim();
+                        if (hasExisting) {
+                          setConfirmDraftId(msg.id);
+                          return;
+                        }
                         onUpdateProject((prev) => {
                           const scenes = buildRuleBasedScenePlan({
                             shayariText: draft.lines,
@@ -731,7 +800,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                         });
                         setAppliedDraftIds((p) => ({ ...p, [msg.id]: true }));
                       }}
-                      className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5" />
                       <span>Use Shayari in Reel</span>
@@ -784,52 +853,6 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                 </div>
               )}
 
-              {msg.pendingProposals && msg.pendingProposals.length > 0 && (
-                <div className="mt-2.5 space-y-1.5">
-                  {msg.pendingProposals.map((prop) => {
-                    if (dismissedIds[prop.id]) return null;
-                    if (approvedIds[prop.id]) {
-                      return (
-                        <span
-                          key={prop.id}
-                          className="inline-flex items-center gap-1 text-xs text-emerald-300 font-medium"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Saved {prop.label}
-                        </span>
-                      );
-                    }
-                    return (
-                      <div
-                        key={prop.id}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-400/25 px-2.5 py-1.5"
-                      >
-                        <span className="text-xs text-amber-100 truncate">{prop.label}</span>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onApproveProposal(prop);
-                              setApprovedIds((p) => ({ ...p, [prop.id]: true }));
-                            }}
-                            className="px-2.5 py-1 rounded bg-amber-400 text-zinc-950 font-semibold text-xs cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDismissedIds((p) => ({ ...p, [prop.id]: true }))}
-                            aria-label="Dismiss"
-                            className="p-1 text-zinc-400 hover:text-white cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
               {msg.isError && msg.retryText && (
                 <div className="mt-2.5">
                   <button
@@ -842,10 +865,6 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                     <span>Retry</span>
                   </button>
                 </div>
-              )}
-
-              {msg.role === 'assistant' && msg.providerLabel && !msg.isError && (
-                <div className="mt-2 text-[10px] text-zinc-500">{msg.providerLabel}</div>
               )}
             </div>
           ))

@@ -1780,7 +1780,7 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Compact Floating Animated AI Creative Companion Bot (hidden on full Assistant view) */}
+      {/* Clean Chat-First Floating ReelSuno AI Companion (hidden on full Assistant view) */}
       {!(activeSection === 'assistant' && studioPanelMode === 'default') && (
         <FloatingAiAssistantBot
           project={project}
@@ -1799,14 +1799,9 @@ export default function App() {
           uid={firebaseUser?.uid ?? null}
           capabilities={capabilities}
           history={assistantHistory}
-          syncReasons={syncReasons}
-          isBusy={isSyncingDirector}
           onUpdateProject={updateProject}
           onHistoryChange={handleUpdateActiveMessages}
-          onApproveProposal={handleApproveProposal}
           onRecordLearningEvent={handleRecordLearningEvent}
-          onAutoCreate={handleRunCombinedSync}
-          onSyncMusic={handleRunCombinedSync}
         />
       )}
 

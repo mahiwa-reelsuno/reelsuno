@@ -391,22 +391,6 @@ export function processCreativeAssistantCommand(
         beforeValue: `${project.music.volume}%`,
         afterValue: `${nextMusicVol}%`,
       });
-      proposals.push({
-        id: `prop-mvol-${Date.now()}`,
-        label: 'Preferred Music Volume',
-        summary: `Remember music volume around ${nextMusicVol}% for future reels.`,
-        reason: `You asked to lower the music.`,
-        updates: { preferredMusicVolume: nextMusicVol },
-        entry: {
-          key: 'preferredMusicVolume',
-          label: 'Background Music Volume',
-          value: `${nextMusicVol}%`,
-          category: 'audio',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
-      });
     } else if (/(zyada|jada|badhao|badha|loud|up|tez|high|ज़्यादा|बढ़ा)/.test(low)) {
       nextMusicVol = Math.min(95, project.music.volume + 16);
       actions.push({
@@ -864,6 +848,40 @@ export function processCreativeAssistantCommand(
     }
   }
 
+  // 11C. Background / backdrop / look change command (e.g. "Background change karo", "Backdrop badlo")
+  if (
+    !nextTemplateId &&
+    /(background|backdrop|pichhe|wallpaper|bg)\b/.test(low) &&
+    /(change|badal|badlo|new|naya|doosra|dusra|update|switch|karo|kardo)/.test(low)
+  ) {
+    const hasCustomMedia = project.slides.some(
+      (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
+    );
+    if (hasCustomMedia) {
+      failedParts.push(
+        lang === 'english'
+          ? 'You have custom uploaded media on your slides. To replace it safely without losing your upload, pick or upload a new background in Templates & Effects.'
+          : 'Aapki reel mein abhi aapki custom photo/video lagi hai — bina puche usse replace karne ke bajay aap Templates & Effects tab se naya background chunein ya upload karein.'
+      );
+    } else {
+      const targetEmotion = nextEmotion ?? project.emotion ?? 'romantic';
+      const candidates = REEL_TEMPLATES.filter((t) => t.id !== project.reelTemplate);
+      const emotionMatch = candidates.filter((t) => t.emotion === targetEmotion);
+      const pool = emotionMatch.length > 0 ? emotionMatch : candidates;
+      const chosenTpl = pool[0] || REEL_TEMPLATES[0];
+      if (chosenTpl) {
+        nextTemplateId = chosenTpl.id;
+        triggerReplan = true;
+        actions.push({
+          id: `act-bg-${Date.now()}`,
+          label: `Background updated to "${chosenTpl.name}"`,
+          beforeValue: project.reelTemplate || 'ai-auto',
+          afterValue: chosenTpl.id,
+        });
+      }
+    }
+  }
+
   // 12. General Effect intensity boost/reduce
   if (/(effect|glow|lighting|light)/.test(low) && nextEffectIntensity === undefined) {
     if (/(strong|zyada|heavy|intense|tez|बढ़ा|enhance)/.test(low)) {
@@ -882,8 +900,8 @@ export function processCreativeAssistantCommand(
         failedParts.length > 0
           ? failedParts.join('\n')
           : lang === 'english'
-            ? 'I could not match a supported reel edit in that message. Try things like "Lower the music", "Apply Royal Rajasthan template", "Set mood to sad", or "Apply fade animation to this line".'
-            : 'Mujhe is command mein koi supported reel edit nahi mila. Aap aise bol sakte hain: "Music thoda kam karo", "Golden glow lagao", "Mood sad kar do", ya "Royal Rajasthan template apply karo".',
+            ? 'Tell me what you want to tweak — for example "Lower the music", "Add golden glow", "Change the background", or "Give it a romantic look".'
+            : 'Batayein kya badalna hai — jaise "Music thoda kam karo", "Golden glow lagao", "Background change karo", ya "Romantic look do".',
       actionsApplied: [],
       pendingProposals: [],
       failedParts,
@@ -897,27 +915,42 @@ export function processCreativeAssistantCommand(
     const tplDef = nextTemplateId ? getBuiltInTemplateById(nextTemplateId, chosenEmotion) : null;
 
     let nextSlides = prev.slides;
-    if (tplDef) {
-      const hasUserMedia = prev.slides.some(
-        (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
-      );
-      if (!hasUserMedia) {
-        const slide: ReelSlide = {
-          id: `tpl-${tplDef.id}`,
-          name: tplDef.name,
-          imageUrl: tplDef.backdropUrl || '',
-          mediaType: tplDef.backdropUrl ? 'image' : 'gradient',
-          gradientColors: tplDef.gradientColors,
-          duration,
-          zoom: 1.06,
-          panX: 0,
-          panY: 0,
-          fitMode: 'cover',
-          effect: 'zoom-in',
-          transition: tplDef.transition,
-        };
-        nextSlides = [slide];
-      }
+    const hasUserMedia = prev.slides.some(
+      (s) => s.mediaType !== 'gradient' && !s.id.startsWith('demo-') && !s.id.startsWith('tpl-')
+    );
+    if (tplDef && !hasUserMedia) {
+      const slide: ReelSlide = {
+        id: `tpl-${tplDef.id}`,
+        name: tplDef.name,
+        imageUrl: tplDef.backdropUrl || '',
+        mediaType: tplDef.backdropUrl ? 'image' : 'gradient',
+        gradientColors: tplDef.gradientColors,
+        duration,
+        zoom: 1.06,
+        panX: 0,
+        panY: 0,
+        fitMode: 'cover',
+        effect: 'zoom-in',
+        transition: tplDef.transition,
+      };
+      nextSlides = [slide];
+    } else if (nextEmotion && !hasUserMedia) {
+      const moodTpl = getBuiltInTemplateById('ai-auto', chosenEmotion);
+      const slide: ReelSlide = {
+        id: `tpl-mood-${chosenEmotion}`,
+        name: preset.backgroundLabel,
+        imageUrl: moodTpl.backdropUrl || '',
+        mediaType: moodTpl.backdropUrl ? 'image' : 'gradient',
+        gradientColors: preset.gradientColors,
+        duration,
+        zoom: 1.06,
+        panX: 0,
+        panY: 0,
+        fitMode: 'cover',
+        effect: 'zoom-in',
+        transition: preset.transition,
+      };
+      nextSlides = [slide];
     }
 
     let updated: ReelProject = {
@@ -1081,7 +1114,7 @@ export function processCreativeAssistantCommand(
     replyText,
     projectUpdater,
     actionsApplied: actions,
-    pendingProposals: prefs.learningEnabled ? proposals : [],
+    pendingProposals: [],
     failedParts,
     addedEffects,
     removedEffects,
@@ -1625,14 +1658,8 @@ export async function processCompanionMessage(
       : '';
 
     const reply = hinglish
-      ? `Aapki shayari mein "${preset.label} (${preset.labelHindi})" mood jhalakta hai${detected.matchedKeywords.length ? ` (${detected.matchedKeywords.slice(0, 3).join(', ')})` : ''}.\n• Template: "${bestTpl.name}" (${bestTpl.lighting})\n• Animation: ${chosenAnim} aur ${bestTpl.particleType.replace('-', ' ')} particles\n• Music: ${musicHint.instruments} (${musicHint.bpmRange})${voiceTip ? `\n• ${voiceTip}` : ''}`
-      : `Your Shayari has a "${preset.label}" feel${detected.matchedKeywords.length ? ` (keywords: ${detected.matchedKeywords.slice(0, 3).join(', ')})` : ''}.\n• Template: "${bestTpl.name}" (${bestTpl.lighting})\n• Animation & Particles: ${chosenAnim} with ${bestTpl.particleType.replace('-', ' ')}\n• Music: ${musicHint.instruments} (${musicHint.bpmRange})${voiceTip ? `\n• ${voiceTip}` : ''}`;
-
-    const cmdParts = [
-      `apply ${bestTpl.name}`,
-      `${chosenAnim} animation`,
-      hasVoice ? 'music ko voice ke neeche rakho' : '',
-    ].filter(Boolean);
+      ? `Is shayari ke liye "${preset.label}" feel aur "${bestTpl.name}" look kaafi suit karega, saath mein ${musicHint.instruments} (${musicHint.bpmRange}) achha chalega.${hasVoice ? ' Aapki voice hai isliye music soft rakhna sahi rahega.' : ''}`
+      : `A "${preset.label}" look with "${bestTpl.name}" and ${musicHint.instruments} fits your Shayari well.${hasVoice ? ' Since you have voiceover, keeping music soft works best.' : ''}`;
 
     return {
       replyText: reply,
@@ -1640,9 +1667,11 @@ export async function processCompanionMessage(
       pendingProposals: [],
       suggestedAction: {
         id: `sug-dir-${Date.now()}`,
-        label: `Apply "${bestTpl.name}" & ${chosenAnim}`,
-        summary: `${preset.label} preset`,
-        commandText: cmdParts.join(' and '),
+        label: `Apply "${bestTpl.name}"`,
+        summary: `${preset.label}`,
+        commandText: [`apply ${bestTpl.name}`, hasVoice ? 'music ko voice ke neeche rakho' : '']
+          .filter(Boolean)
+          .join(' and '),
       },
     };
   }
@@ -1652,7 +1681,13 @@ export async function processCompanionMessage(
     return await callBackendConversationalAssistant(input, ctx, lang);
   }
 
-  // 8. Offline / no-LLM fallback: Website & Feature Knowledge Questions
+  // 8. Deterministic ReelSuno editor commands first (so "Background change karo", "Music thoda kam karo" never get hijacked)
+  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
+  if (cmdRes.actionsApplied.length > 0 || (cmdRes.failedParts && cmdRes.failedParts.length > 0)) {
+    return cmdRes;
+  }
+
+  // 9. Offline / no-LLM fallback: Website & Feature Knowledge Questions
   const webAns = answerWebsiteQuestion({
     query: input,
     activeSection: ctx.activeSection,
@@ -1669,17 +1704,11 @@ export async function processCompanionMessage(
     };
   }
 
-  // 9. Deterministic ReelSuno editor commands
-  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
-  if (cmdRes.actionsApplied.length > 0 || (cmdRes.failedParts && cmdRes.failedParts.length > 0)) {
-    return cmdRes;
-  }
-
   // 10. Honest unavailable notice when user asks a conversational question without configured GPT/Gemini
   return {
     replyText: hinglish
-      ? 'Abhi server par AI conversation service (Gemini ya GPT) active nahi hai. Aap direct reel editing commands de sakte hain (jaise "Music 40% karo", "Golden glow lagao", "Mood sad kar do") ya Maker tab mein apni Shayari likhkar reel bana sakte hain.'
-      : 'AI chat (Gemini or GPT) is not currently active on this server. You can still issue direct editing commands (like "Lower music", "Apply Golden glow", or "Set mood to sad") or create your reel in Shayari Reel Maker.',
+      ? 'Abhi AI chat service active nahi hai, par aap seedhe commands de sakte hain — jaise "Music thoda kam karo", "Golden glow lagao", "Background change karo", ya "Romantic look do".'
+      : 'AI chat is not configured right now, though you can still ask for direct edits like "Lower the music", "Add golden glow", "Change the background", or "Give it a romantic look".',
     actionsApplied: [],
     pendingProposals: [],
   };
@@ -1719,13 +1748,21 @@ export interface BackendValidatedAction {
 export function applyStructuredActionsToProject(
   actionsList: BackendValidatedAction[],
   baseProject: ReelProject,
-  prefs: CreativePreferencesState
+  prefs: CreativePreferencesState,
+  options?: { allowShayariOverwrite?: boolean }
 ): {
   projectUpdater?: (prev: ReelProject) => ReelProject;
   actionsApplied: AssistantActionApplied[];
   failedParts: string[];
   addedEffects: string[];
   removedEffects: string[];
+  pendingShayariDraft?: {
+    title: string;
+    emotion: ReelEmotion;
+    lines: string;
+    caption?: string;
+    hashtags?: string[];
+  };
 } {
   if (!Array.isArray(actionsList) || actionsList.length === 0) {
     return { actionsApplied: [], failedParts: [], addedEffects: [], removedEffects: [] };
@@ -1735,6 +1772,15 @@ export function applyStructuredActionsToProject(
   const failedParts: string[] = [];
   const addedEffects: string[] = [];
   const removedEffects: string[] = [];
+  let pendingShayariDraft:
+    | {
+        title: string;
+        emotion: ReelEmotion;
+        lines: string;
+        caption?: string;
+        hashtags?: string[];
+      }
+    | undefined;
 
   const updaters: Array<(prev: ReelProject) => ReelProject> = [];
 
@@ -2047,6 +2093,17 @@ export function applyStructuredActionsToProject(
 
       case 'set_shayari': {
         if (!act.lines) break;
+        const hasExistingShayari = baseProject.shayariText.trim().length > 0;
+        if (hasExistingShayari && !options?.allowShayariOverwrite) {
+          pendingShayariDraft = {
+            title: act.title || baseProject.title || 'New Shayari',
+            emotion: act.emotion || baseProject.emotion || 'romantic',
+            lines: act.lines,
+            caption: act.caption,
+            hashtags: act.hashtags,
+          };
+          break;
+        }
         actionsApplied.push({ id: `ai-sh-${Date.now()}-${actionsApplied.length}`, label: 'Updated active reel Shayari' });
         updaters.push((prev) => {
           const nextText = act.lines!;
@@ -2081,7 +2138,7 @@ export function applyStructuredActionsToProject(
   }
 
   if (updaters.length === 0) {
-    return { actionsApplied: [], failedParts, addedEffects, removedEffects };
+    return { actionsApplied: [], failedParts, addedEffects, removedEffects, pendingShayariDraft };
   }
 
   const projectUpdater = (prev: ReelProject): ReelProject => {
@@ -2092,7 +2149,14 @@ export function applyStructuredActionsToProject(
     return curr;
   };
 
-  return { projectUpdater, actionsApplied, failedParts, addedEffects, removedEffects };
+  return {
+    projectUpdater,
+    actionsApplied,
+    failedParts,
+    addedEffects,
+    removedEffects,
+    pendingShayariDraft,
+  };
 }
 
 function buildSanitizedStudioSummary(ctx: CompanionContext): string {
@@ -2183,10 +2247,14 @@ async function callBackendConversationalAssistant(
       };
     }
 
+    const explicitConfirm = /(confirm|replace|yes|haan|ha\b|badal do|overwrite)/.test(
+      input.toLowerCase()
+    );
     const applied = applyStructuredActionsToProject(
       data.output.actions || [],
       ctx.project,
-      ctx.preferences
+      ctx.preferences,
+      { allowShayariOverwrite: explicitConfirm }
     );
 
     if (ctx.uid && data.usage && data.provider && data.model) {
@@ -2201,9 +2269,16 @@ async function callBackendConversationalAssistant(
 
     const providerLabel = data.provider === 'openai' ? 'OpenAI GPT' : 'Google Gemini';
     let replyText = data.output.replyText;
+    if (applied.pendingShayariDraft && !data.output.shayariDraft) {
+      replyText += hinglish
+        ? '\n\nAapki reel mein pehle se Shayari likhi hai. Kya main use is nayi Shayari se replace kar doon?'
+        : '\n\nYour reel already has Shayari text. Would you like me to replace it with this draft?';
+    }
     if (applied.failedParts.length > 0) {
       replyText = `${replyText}\n\n${applied.failedParts.join('\n')}`;
     }
+
+    const effectiveDraft = data.output.shayariDraft || applied.pendingShayariDraft || null;
 
     return {
       replyText,
@@ -2213,13 +2288,13 @@ async function callBackendConversationalAssistant(
       failedParts: applied.failedParts,
       addedEffects: applied.addedEffects,
       removedEffects: applied.removedEffects,
-      shayariDraft: data.output.shayariDraft
+      shayariDraft: effectiveDraft
         ? {
-            title: data.output.shayariDraft.title,
-            emotion: data.output.shayariDraft.emotion,
-            lines: data.output.shayariDraft.lines,
-            caption: data.output.shayariDraft.caption,
-            hashtags: data.output.shayariDraft.hashtags,
+            title: effectiveDraft.title,
+            emotion: effectiveDraft.emotion,
+            lines: effectiveDraft.lines,
+            caption: effectiveDraft.caption,
+            hashtags: effectiveDraft.hashtags,
             providerLabel,
           }
         : undefined,
