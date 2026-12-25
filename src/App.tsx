@@ -197,6 +197,7 @@ export default function App() {
   const regeneratedCountRef = useRef<number>(0);
   const latestIndividualRef = useRef<IndividualCreativeMemory>(individualMemory);
   const activeUidRef = useRef<string | null>(null);
+  const prevAuthUidRef = useRef<string | null | undefined>(undefined);
   const learningEnabledRef = useRef<boolean>(creativePrefs.learningEnabled);
   const pendingCloudEventsRef = useRef<LearningSessionEvent[]>([]);
   const syncBatchTimerRef = useRef<number | null>(null);
@@ -254,7 +255,7 @@ export default function App() {
     };
   }, []);
 
-  // Load server capability flags (no LLM fields)
+  // Load server capability flags
   useEffect(() => {
     fetch('/api/status')
       .then((res) => (res.ok ? res.json() : null))
@@ -266,19 +267,25 @@ export default function App() {
             ffprobeAvailable: Boolean(data.ffprobeAvailable),
             maxVideoUploadMb: typeof data.maxVideoUploadMb === 'number' ? data.maxVideoUploadMb : undefined,
             imageSearchConfigured: Boolean(data.imageSearchConfigured),
+            youtubeApiConfigured: Boolean(data.youtubeApiConfigured),
+            aiProviderConfigured: Boolean(data.aiProviderConfigured),
+            aiProviderName:
+              data.aiProviderName === 'gemini' || data.aiProviderName === 'openai'
+                ? data.aiProviderName
+                : null,
           });
         }
       })
       .catch(() => undefined);
   }, []);
 
-  // Load local library items on mount
+  // Load guest-scoped library items on initial mount
   useEffect(() => {
     Promise.all([
-      listProjectsLocal().catch(() => []),
-      listRenderedDownloads().catch(() => []),
-      listSavedAudioLocal().catch(() => []),
-      listFavoriteShayariLocal().catch(() => []),
+      listProjectsLocal(null).catch(() => []),
+      listRenderedDownloads(null).catch(() => []),
+      listSavedAudioLocal(null).catch(() => []),
+      listFavoriteShayariLocal(null).catch(() => []),
     ]).then(([projs, dls, aud, favs]) => {
       setProjects(projs);
       if (projs.length > 0) setProject(projs[0]);
@@ -288,7 +295,7 @@ export default function App() {
     });
   }, []);
 
-  // Load UID-isolated creative preferences, self-learning memory, assistant history, feedback & private music library
+  // Load UID-isolated creative preferences, user work history, self-learning memory, assistant history, feedback & private music library
   const loadScopedUserData = useCallback(async (uid: string | null) => {
     if (syncBatchTimerRef.current !== null) {
       window.clearTimeout(syncBatchTimerRef.current);
@@ -297,14 +304,42 @@ export default function App() {
     pendingCloudEventsRef.current = [];
     regeneratedCountRef.current = 0;
 
-    const [prefs, hist, fb, musicLib, localIndMem, localGlobalMem] = await Promise.all([
+    const [
+      prefs,
+      hist,
+      fb,
+      musicLib,
+      localIndMem,
+      localGlobalMem,
+      scopedProjects,
+      scopedDownloads,
+      scopedAudio,
+      scopedFavorites,
+    ] = await Promise.all([
       loadCreativePreferencesLocal(uid),
       loadAssistantHistoryLocal(uid),
       listFeedbackLocal(uid),
       listSavedMusicTracksLocal(uid).catch(() => []),
       loadIndividualCreativeMemoryLocal(uid),
       loadGlobalIntelligenceCacheLocal(),
+      listProjectsLocal(uid).catch(() => []),
+      listRenderedDownloads(uid).catch(() => []),
+      listSavedAudioLocal(uid).catch(() => []),
+      listFavoriteShayariLocal(uid).catch(() => []),
     ]);
+
+    const prevUid = prevAuthUidRef.current;
+    prevAuthUidRef.current = uid;
+    if (prevUid !== undefined && prevUid !== uid) {
+      setProject(scopedProjects.length > 0 ? scopedProjects[0] : createLabelledDemoProject());
+      setCurrentTime(0);
+      setIsPlaying(false);
+    }
+
+    setProjects(scopedProjects);
+    setDownloads(scopedDownloads);
+    setSavedAudio(scopedAudio);
+    setFavorites(scopedFavorites);
     setCreativePrefs(prefs);
     setAssistantHistory(hist);
     setFeedbackList(fb);
@@ -423,10 +458,15 @@ export default function App() {
           fetchProjectsFromCloudFirestore(),
           fetchFavoriteShayariFromCloud(),
         ]);
+        if (activeUidRef.current !== user.uid) return;
         if (cloudProjs.length > 0) {
+          const scopedCloudProjs = cloudProjs.map((cp) => ({
+            ...cp,
+            ownerScope: `uid:${user.uid}:project`,
+          }));
           setProjects((prev) => {
             const byId = new Map(prev.map((p) => [p.id, p]));
-            cloudProjs.forEach((cp) => {
+            scopedCloudProjs.forEach((cp) => {
               if (!byId.has(cp.id)) byId.set(cp.id, cp);
             });
             return Array.from(byId.values()).sort((a, b) =>
@@ -435,9 +475,13 @@ export default function App() {
           });
         }
         if (cloudFavs.length > 0) {
+          const scopedCloudFavs = cloudFavs.map((cf) => ({
+            ...cf,
+            ownerScope: `uid:${user.uid}:favorite`,
+          }));
           setFavorites((prev) => {
             const byId = new Map(prev.map((f) => [f.id, f]));
-            cloudFavs.forEach((cf) => {
+            scopedCloudFavs.forEach((cf) => {
               if (!byId.has(cf.id)) byId.set(cf.id, cf);
             });
             return Array.from(byId.values()).sort((a, b) =>
@@ -536,7 +580,7 @@ export default function App() {
       isDemo: false,
       updatedAt: new Date().toISOString(),
     };
-    await saveProjectLocal(updated);
+    await saveProjectLocal(updated, firebaseUser?.uid);
     setProjects((prev) => {
       const rest = prev.filter((p) => p.id !== updated.id);
       return [updated, ...rest];
@@ -749,7 +793,7 @@ export default function App() {
 
   const handleSaveAudioItem = useCallback(
     async (item: SavedAudioItem) => {
-      await saveAudioLocal(item);
+      await saveAudioLocal(item, firebaseUser?.uid);
       setSavedAudio((prev) => [item, ...prev]);
       if (firebaseUser) {
         await syncSavedAudioMetadataToCloud(item).catch(() => undefined);
@@ -1136,6 +1180,7 @@ export default function App() {
                   project={project}
                   lowEndOptimization={studioPrefs.lowEndOptimization}
                   showHindiTips={studioPrefs.showHindiTips}
+                  ownerUid={firebaseUser?.uid ?? null}
                   onChange={updateProject}
                   onPrevStep={() => setStudioPanelMode('default')}
                   onDownloadSaved={(item) => setDownloads((prev) => [item, ...prev])}
@@ -1182,6 +1227,18 @@ export default function App() {
                   preferences={creativePrefs}
                   individualMemory={individualMemory}
                   globalIntelligence={globalIntelligence}
+                  projects={projects}
+                  downloads={downloads}
+                  savedAudio={savedAudio}
+                  savedMusicTracks={savedMusicTracks}
+                  favorites={favorites}
+                  feedbackList={feedbackList}
+                  activeSection={activeSection}
+                  studioPanelMode={studioPanelMode}
+                  currentTime={currentTime}
+                  uid={firebaseUser?.uid ?? null}
+                  signedInEmail={firebaseUser?.email ?? null}
+                  capabilities={capabilities}
                   onApproveProposal={handleApproveProposal}
                   onRecordLearningEvent={handleRecordLearningEvent}
                   history={assistantHistory}
@@ -1324,7 +1381,7 @@ export default function App() {
                           createdAt: new Date().toISOString(),
                           updatedAt: new Date().toISOString(),
                         };
-                        await saveProjectLocal(copy);
+                        await saveProjectLocal(copy, firebaseUser?.uid);
                         setProjects((prev) => [copy, ...prev]);
                       }}
                       onDeleteProject={async (id) => {
@@ -1464,12 +1521,24 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Compact Floating Animated AI Creative Director Bot (bottom-left; never covers #live-reel-preview) */}
+      {/* Compact Floating Animated AI Creative Companion Bot (bottom-left; never covers #live-reel-preview) */}
       <FloatingAiAssistantBot
         project={project}
         preferences={creativePrefs}
         individualMemory={individualMemory}
         globalIntelligence={globalIntelligence}
+        projects={projects}
+        downloads={downloads}
+        savedAudio={savedAudio}
+        savedMusicTracks={savedMusicTracks}
+        favorites={favorites}
+        feedbackList={feedbackList}
+        activeSection={activeSection}
+        studioPanelMode={studioPanelMode}
+        currentTime={currentTime}
+        uid={firebaseUser?.uid ?? null}
+        signedInEmail={firebaseUser?.email ?? null}
+        capabilities={capabilities}
         history={assistantHistory}
         syncReasons={syncReasons}
         isBusy={isSyncingDirector}

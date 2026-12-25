@@ -142,15 +142,300 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, service: 'reelsuno-studio' });
   });
 
-  // Honest local studio capabilities (zero external LLM APIs)
+  // Honest local & server studio capabilities
   app.get('/api/status', (_req: Request, res: Response) => {
+    const hasGemini = isRealSecret(process.env.GEMINI_API_KEY);
+    const hasOpenAi = isRealSecret(process.env.OPENAI_API_KEY);
     res.json({
       mp3EncoderAvailable: caps.mp3EncoderAvailable,
       ffmpegVideoAvailable: caps.ffmpegVideoAvailable,
       ffprobeAvailable: caps.ffprobeAvailable,
       maxVideoUploadMb: MAX_VIDEO_UPLOAD_MB,
       imageSearchConfigured: isRealSecret(process.env.PEXELS_API_KEY),
+      youtubeApiConfigured: isRealSecret(process.env.YOUTUBE_API_KEY),
+      aiProviderConfigured: hasGemini || hasOpenAi,
+      aiProviderName: hasGemini ? 'gemini' : hasOpenAi ? 'openai' : null,
     });
+  });
+
+  // Official YouTube metadata discovery (never scrapes or downloads/extracts audio)
+  app.get('/api/youtube/search', async (req: Request, res: Response) => {
+    const query = sanitizeString(req.query.q, 100) || 'hindi lofi instrumental no copyright';
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+    const audioLibraryUrl = 'https://www.youtube.com/audiolibrary';
+    const ytKey = process.env.YOUTUBE_API_KEY?.trim();
+
+    if (!isRealSecret(ytKey)) {
+      res.json({
+        configured: false,
+        searchUrl,
+        audioLibraryUrl,
+        items: [],
+      });
+      return;
+    }
+
+    try {
+      const apiUrl = new URL('https://www.googleapis.com/youtube/v3/search');
+      apiUrl.searchParams.set('part', 'snippet');
+      apiUrl.searchParams.set('type', 'video');
+      apiUrl.searchParams.set('videoEmbeddable', 'true');
+      apiUrl.searchParams.set('maxResults', '5');
+      apiUrl.searchParams.set('q', query);
+      apiUrl.searchParams.set('key', ytKey!);
+
+      const upstream = await fetch(apiUrl.toString(), {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          configured: true,
+          searchUrl,
+          audioLibraryUrl,
+          items: [],
+          error: `YouTube Data API returned HTTP ${upstream.status}.`,
+        });
+        return;
+      }
+
+      const data = (await upstream.json()) as {
+        items?: Array<{
+          id?: { videoId?: string };
+          snippet?: { title?: string; channelTitle?: string };
+        }>;
+      };
+
+      const items = (data.items || [])
+        .map((entry) => {
+          const vid = entry.id?.videoId;
+          if (!vid || !/^[a-zA-Z0-9_-]{11}$/.test(vid)) return null;
+          return {
+            videoId: vid,
+            title: entry.snippet?.title || 'YouTube Video',
+            channelTitle: entry.snippet?.channelTitle || 'YouTube',
+            url: `https://www.youtube.com/watch?v=${vid}`,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      res.json({
+        configured: true,
+        searchUrl,
+        audioLibraryUrl,
+        items,
+      });
+    } catch (err: unknown) {
+      res.json({
+        configured: true,
+        searchUrl,
+        audioLibraryUrl,
+        items: [],
+        error: err instanceof Error ? err.message : 'YouTube search request failed.',
+      });
+    }
+  });
+
+  // Official YouTube URL metadata inspection (allowlisted hosts + strict 11-char video ID)
+  app.get('/api/youtube/inspect', async (req: Request, res: Response) => {
+    const rawUrl = sanitizeString(req.query.url, 300);
+    if (!rawUrl) {
+      res.status(400).json({ error: 'A YouTube URL is required.' });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid URL format.' });
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      res.status(400).json({ error: 'Only http/https YouTube links are supported.' });
+      return;
+    }
+
+    const allowedHosts = new Set([
+      'youtube.com',
+      'www.youtube.com',
+      'm.youtube.com',
+      'music.youtube.com',
+      'youtu.be',
+    ]);
+    if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
+      res.status(400).json({ error: 'URL must be an official YouTube link (youtube.com or youtu.be).' });
+      return;
+    }
+
+    let videoId = '';
+    if (parsed.hostname.toLowerCase() === 'youtu.be') {
+      videoId = parsed.pathname.replace(/^\//, '').split('/')[0] || '';
+    } else if (parsed.pathname.startsWith('/shorts/')) {
+      videoId = parsed.pathname.replace('/shorts/', '').split('/')[0] || '';
+    } else {
+      videoId = parsed.searchParams.get('v') || '';
+    }
+
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      res.status(400).json({ error: 'Could not extract a valid 11-character YouTube video ID.' });
+      return;
+    }
+
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const ytKey = process.env.YOUTUBE_API_KEY?.trim();
+
+    if (isRealSecret(ytKey)) {
+      try {
+        const apiUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+        apiUrl.searchParams.set('part', 'snippet,contentDetails');
+        apiUrl.searchParams.set('id', videoId);
+        apiUrl.searchParams.set('key', ytKey!);
+        const upstream = await fetch(apiUrl.toString(), {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (upstream.ok) {
+          const payload = (await upstream.json()) as {
+            items?: Array<{
+              snippet?: { title?: string; channelTitle?: string };
+              contentDetails?: { duration?: string };
+            }>;
+          };
+          const first = payload.items?.[0];
+          if (first) {
+            res.json({
+              configured: true,
+              videoId,
+              canonicalUrl,
+              title: first.snippet?.title || null,
+              channelTitle: first.snippet?.channelTitle || null,
+              durationIso: first.contentDetails?.duration || null,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through cleanly below
+      }
+    }
+
+    // Try public keyless oEmbed metadata (official endpoint; never scrapes HTML)
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+      const upstream = await fetch(oembedUrl, { signal: AbortSignal.timeout(3500) });
+      if (upstream.ok) {
+        const oembed = (await upstream.json()) as { title?: string; author_name?: string };
+        res.json({
+          configured: isRealSecret(ytKey),
+          videoId,
+          canonicalUrl,
+          title: typeof oembed.title === 'string' ? oembed.title : null,
+          channelTitle: typeof oembed.author_name === 'string' ? oembed.author_name : null,
+          durationIso: null,
+        });
+        return;
+      }
+    } catch {
+      // Offline or unreachable — return canonical URL without fabricating title
+    }
+
+    res.json({
+      configured: false,
+      videoId,
+      canonicalUrl,
+      title: null,
+      channelTitle: null,
+      durationIso: null,
+    });
+  });
+
+  // Optional AI Shayari writing endpoint (strictly disabled unless a real provider key is configured)
+  app.post('/api/ai/shayari', async (req: Request, res: Response) => {
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    const openAiKey = process.env.OPENAI_API_KEY?.trim();
+
+    if (!isRealSecret(geminiKey) && !isRealSecret(openAiKey)) {
+      res.status(503).json({
+        configured: false,
+        error: 'No AI writing provider (GPT or Gemini) is currently configured on the server.',
+      });
+      return;
+    }
+
+    const prompt = sanitizeString(req.body?.prompt, 500);
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+
+    const mood = sanitizeString(req.body?.mood, 40) || 'romantic';
+    const existingText = sanitizeString(req.body?.existingShayari, 1200);
+    const systemPrompt =
+      'You are a Hindi and Hinglish Shayari creative writer for ReelSuno. Write original, rhythmic 2 to 4 line Shayari matching the requested emotion. Return JSON with fields: title, emotion, lines, caption, hashtags (array of 3-5 hashtags).';
+    const userPrompt = existingText
+      ? `User request: ${prompt}\nMood: ${mood}\nExisting Shayari:\n${existingText}`
+      : `User request: ${prompt}\nMood: ${mood}`;
+
+    try {
+      if (isRealSecret(openAiKey)) {
+        const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.8,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!upstream.ok) {
+          res.status(upstream.status).json({ configured: true, error: `AI provider returned HTTP ${upstream.status}.` });
+          return;
+        }
+        const data = (await upstream.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const raw = data.choices?.[0]?.message?.content || '{}';
+        const parsed = JSON.parse(raw);
+        res.json({ configured: true, provider: 'openai', draft: parsed });
+        return;
+      }
+
+      const upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey!)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+            generationConfig: { responseMimeType: 'application/json' },
+          }),
+          signal: AbortSignal.timeout(12000),
+        }
+      );
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ configured: true, error: `AI provider returned HTTP ${upstream.status}.` });
+        return;
+      }
+      const data = (await upstream.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const parsed = JSON.parse(raw);
+      res.json({ configured: true, provider: 'gemini', draft: parsed });
+    } catch (err: unknown) {
+      res.status(502).json({
+        configured: true,
+        error: err instanceof Error ? err.message : 'AI generation request failed.',
+      });
+    }
   });
 
   // Optional server-side WAV/audio -> MP3 (libmp3lame 192kbps) conversion

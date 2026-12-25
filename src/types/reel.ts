@@ -374,6 +374,7 @@ export interface ScenePlanItem {
 
 export interface ReelProject {
   id: string;
+  ownerScope?: string;
   isDemo?: boolean;
   updatedAt: string;
   createdAt: string;
@@ -406,6 +407,7 @@ export interface ReelProject {
 
 export interface RenderedDownloadItem {
   id: string;
+  ownerScope?: string;
   projectId: string;
   projectTitle: string;
   createdAt: string;
@@ -421,6 +423,7 @@ export interface RenderedDownloadItem {
 
 export interface SavedAudioItem {
   id: string;
+  ownerScope?: string;
   title: string;
   shayariText: string;
   voiceId?: string;
@@ -459,6 +462,7 @@ export interface SavedMusicTrackItem {
 
 export interface FavoriteShayariItem {
   id: string;
+  ownerScope?: string;
   title: string;
   theme: ShayariTheme;
   script: 'hindi' | 'hinglish' | 'both';
@@ -597,6 +601,31 @@ export interface AssistantActionApplied {
   afterValue?: string;
 }
 
+export interface AssistantMusicLink {
+  title: string;
+  url: string;
+  subtitle?: string;
+  kind: 'youtube-search' | 'youtube-video' | 'youtube-audio-library' | 'studio-track';
+  trackId?: string;
+}
+
+export interface AssistantExecutableSuggestion {
+  id: string;
+  label: string;
+  summary: string;
+  commandText: string;
+  applied?: boolean;
+}
+
+export interface AssistantShayariDraft {
+  title: string;
+  emotion: ReelEmotion;
+  lines: string;
+  caption?: string;
+  hashtags?: string[];
+  providerLabel: string;
+}
+
 export interface AssistantChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -604,6 +633,9 @@ export interface AssistantChatMessage {
   reason?: string;
   actionsApplied?: AssistantActionApplied[];
   pendingProposals?: PendingPreferenceProposal[];
+  musicLinks?: AssistantMusicLink[];
+  suggestedAction?: AssistantExecutableSuggestion;
+  shayariDraft?: AssistantShayariDraft;
   createdAt: string;
 }
 
@@ -613,6 +645,9 @@ export interface ServerCapabilityStatus {
   ffprobeAvailable?: boolean;
   maxVideoUploadMb?: number;
   imageSearchConfigured: boolean;
+  youtubeApiConfigured?: boolean;
+  aiProviderConfigured?: boolean;
+  aiProviderName?: 'gemini' | 'openai' | null;
 }
 
 export interface StudioPreferences {

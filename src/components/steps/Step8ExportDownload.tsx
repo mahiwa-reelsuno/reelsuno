@@ -28,6 +28,7 @@ interface Step8ExportDownloadProps {
   onPrevStep: () => void;
   onDownloadSaved: (item: RenderedDownloadItem) => void;
   onExportDownloaded?: () => void;
+  ownerUid?: string | null;
 }
 
 export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
@@ -38,6 +39,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
   onPrevStep,
   onDownloadSaved,
   onExportDownloaded,
+  ownerUid,
 }) => {
   const abortRef = useRef<AbortController | null>(null);
   const [isRendering, setIsRendering] = useState(false);
@@ -102,7 +104,7 @@ export const Step8ExportDownload: React.FC<Step8ExportDownloadProps> = ({
         mp4Blob: output.mp4Blob,
       };
 
-      await saveRenderedDownload(savedItem).catch((err) =>
+      await saveRenderedDownload(savedItem, ownerUid).catch((err) =>
         console.warn('Could not persist rendered MP4 to IndexedDB:', err)
       );
       onDownloadSaved(savedItem);

@@ -1,18 +1,33 @@
 import type {
   AssistantActionApplied,
+  AssistantExecutableSuggestion,
+  AssistantMusicLink,
+  AssistantShayariDraft,
   CreativePreferencesState,
+  DashboardSection,
+  FavoriteShayariItem,
+  GlobalCreativeIntelligence,
   HindiSubtitleFont,
+  IndividualCreativeMemory,
+  KineticMotionType,
+  MusicCategory,
   ParticleKind,
   PendingPreferenceProposal,
   ReelEmotion,
   ReelProject,
   ReelSlide,
   ReelTemplateId,
+  RenderedDownloadItem,
+  SavedAudioItem,
+  SavedMusicTrackItem,
+  ServerCapabilityStatus,
   SlideTransition,
   TextAlignment,
   TextAnimationStyle,
+  UserFeedbackItem,
   VideoDuration,
   VisualEffectsConfig,
+  AssistantChatMessage,
 } from '../types/reel';
 import {
   EMOTION_PRESETS,
@@ -21,8 +36,12 @@ import {
   detectEmotionFromText,
   getBuiltInTemplateById,
   scenePlanToSubtitleCues,
+  splitShayariLines,
 } from './creativeDirector';
 import { buildKineticTypographyPlan } from './kineticDirector';
+import { ROYALTY_FREE_LIBRARY } from './musicEngine';
+import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
+import { answerWebsiteQuestion } from './websiteKnowledge';
 
 export function createDefaultCreativePreferences(): CreativePreferencesState {
   return {
@@ -98,10 +117,10 @@ export function getTransparentDirectorSummary(project: ReelProject): Transparent
   const reasons: string[] = [
     detected.matchedKeywords.length > 0
       ? `Mood "${preset.label}" selected from Shayari words: ${detected.matchedKeywords.join(', ')}.`
-      : `Using "${preset.label}" emotional tone preset (${preset.labelHindi}).`,
+      : `Using "${preset.label}" mood preset (${preset.labelHindi}).`,
     `Template "${tpl.name}" sets ${tpl.lighting.toLowerCase()} with ${tpl.particleType.replace('-', ' ')} particles.`,
     vfxActive.length > 0
-      ? `Active cinema layers: ${vfxActive.join(', ')}.`
+      ? `Active visual layers: ${vfxActive.join(', ')}.`
       : `Text animation uses "${project.subtitleStyle.animation || tpl.animation}" with per-line motion variety.`,
     hasVoice
       ? `Voice clarity protected at ${project.voiceover.volume}% with auto-ducking over ${project.music.volume}% music.`
@@ -124,27 +143,191 @@ export function getTransparentDirectorSummary(project: ReelProject): Transparent
 
 export interface AssistantResponse {
   replyText: string;
-  reason: string;
+  reason?: string;
   projectUpdater?: (prev: ReelProject) => ReelProject;
   actionsApplied: AssistantActionApplied[];
   pendingProposals: PendingPreferenceProposal[];
+  failedParts?: string[];
+  addedEffects?: string[];
+  removedEffects?: string[];
+  musicLinks?: AssistantMusicLink[];
+  suggestedAction?: AssistantExecutableSuggestion;
+  shayariDraft?: AssistantShayariDraft;
+}
+
+export interface CompanionContext {
+  project: ReelProject;
+  preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
+  projects: ReelProject[];
+  downloads: RenderedDownloadItem[];
+  savedAudio: SavedAudioItem[];
+  savedMusicTracks: SavedMusicTrackItem[];
+  favorites: FavoriteShayariItem[];
+  feedbackList: UserFeedbackItem[];
+  history: AssistantChatMessage[];
+  activeSection: DashboardSection;
+  studioPanelMode: 'default' | 'timeline' | 'export';
+  currentTime: number;
+  uid: string | null;
+  signedInEmail: string | null;
+  capabilities: ServerCapabilityStatus;
+}
+
+export type UserLangStyle = 'hindi' | 'hinglish' | 'english';
+
+export function detectUserLanguageStyle(text: string): UserLangStyle {
+  if (/[\u0900-\u097F]/.test(text)) return 'hindi';
+  const low = text.toLowerCase();
+  if (
+    /\b(karo|kardo|kar do|kya|meri|mera|mere|pichli|pichle|pehle|kaunsa|kaunsi|chahiye|lagao|laga|badhao|badha|kam|hatao|banayi|banaya|achha|accha|nahi|sirf|thoda|tumne|aap|kahan|kaise|aur|par|mein|neeche|uppar|dikhao|likho|likh|batao|rahega|the|thi|tha|hai|hain|ho)\b/.test(
+      low
+    )
+  ) {
+    return 'hinglish';
+  }
+  return 'english';
+}
+
+function resolveCurrentLineIndex(project: ReelProject, currentTimeSec: number, lowInput: string): {
+  requestedExplicit: number | null;
+  targetIndex: number;
+  totalLines: number;
+} {
+  const lines = splitShayariLines(project.shayariText || '');
+  const totalLines = lines.length;
+  if (totalLines === 0) {
+    return { requestedExplicit: null, targetIndex: 0, totalLines: 0 };
+  }
+
+  const numMatch = lowInput.match(/\bline\s*(\d+)\b/);
+  if (numMatch) {
+    const requested = Number(numMatch[1]);
+    return {
+      requestedExplicit: requested,
+      targetIndex: Math.max(0, Math.min(totalLines - 1, requested - 1)),
+      totalLines,
+    };
+  }
+  if (/\b(pehli|first)\s+line\b/.test(lowInput)) {
+    return { requestedExplicit: 1, targetIndex: 0, totalLines };
+  }
+  if (/\b(doosri|dusri|second)\s+line\b/.test(lowInput)) {
+    return { requestedExplicit: 2, targetIndex: 1, totalLines };
+  }
+  if (/\b(teesri|tisri|third)\s+line\b/.test(lowInput)) {
+    return { requestedExplicit: 3, targetIndex: 2, totalLines };
+  }
+  if (/\b(aakhiri|last)\s+line\b/.test(lowInput)) {
+    return { requestedExplicit: totalLines, targetIndex: totalLines - 1, totalLines };
+  }
+
+  // Default to active line at preview currentTime
+  if (project.subtitles.length > 0) {
+    const activeIdx = project.subtitles.findIndex(
+      (s) => currentTimeSec >= s.startTime && currentTimeSec <= s.endTime
+    );
+    if (activeIdx >= 0 && activeIdx < totalLines) {
+      return { requestedExplicit: null, targetIndex: activeIdx, totalLines };
+    }
+  }
+  return { requestedExplicit: null, targetIndex: 0, totalLines };
+}
+
+function mapAnimationToKineticMotion(anim: TextAnimationStyle): KineticMotionType {
+  switch (anim) {
+    case 'fade':
+      return 'fade';
+    case 'blur-reveal':
+      return 'blur-focus';
+    case 'letter-by-letter':
+      return 'letter-reveal';
+    case 'typewriter':
+      return 'type-reveal';
+    case 'cinematic-zoom':
+    case '3d-pop':
+      return 'zoom-in';
+    case 'floating':
+      return 'float';
+    case 'beat-sync':
+      return 'beat-pulse';
+    case 'light-sweep':
+    case 'text-shine':
+      return 'flowing-drift';
+    default:
+      return 'soft-reveal';
+  }
 }
 
 export function processCreativeAssistantCommand(
   rawInput: string,
   project: ReelProject,
-  prefs: CreativePreferencesState
+  prefs: CreativePreferencesState,
+  currentTimeSec = 0
 ): AssistantResponse {
   const input = rawInput.trim();
   const low = input.toLowerCase();
+  const lang = detectUserLanguageStyle(input);
   const actions: AssistantActionApplied[] = [];
   const proposals: PendingPreferenceProposal[] = [];
+  const failedParts: string[] = [];
+  const addedEffects: string[] = [];
+  const removedEffects: string[] = [];
+
+  // 0A. Explicit track selection from Music Suggestion card (`apply studio track <id>`)
+  const studioTrackMatch = low.match(/^apply studio track ([a-z0-9-]+)$/);
+  if (studioTrackMatch) {
+    const track = ROYALTY_FREE_LIBRARY.find((t) => t.id === studioTrackMatch[1]);
+    if (!track) {
+      return {
+        replyText:
+          lang === 'english'
+            ? 'That studio track could not be found in the built-in library.'
+            : 'Yeh track built-in library mein nahi mila.',
+        actionsApplied: [],
+        pendingProposals: [],
+        failedParts: ['Unknown studio track ID'],
+      };
+    }
+    return {
+      replyText:
+        lang === 'english'
+          ? `Applied "${track.title}" (${track.category}, ${track.bpm} BPM) to your active reel.`
+          : `Active reel mein "${track.title}" (${track.category}, ${track.bpm} BPM) laga diya hai.`,
+      projectUpdater: (prev) => ({
+        ...prev,
+        music: {
+          ...prev.music,
+          source: 'library',
+          trackId: track.id,
+          title: track.title,
+          category: track.category,
+          detectedBpm: track.bpm,
+          sourceLabel: track.sourceLabel,
+          licenseInfo: track.licenseInfo,
+          attribution: track.attribution,
+          uploadedDataUrl: undefined,
+        },
+      }),
+      actionsApplied: [
+        {
+          id: `act-mtrack-${Date.now()}`,
+          label: `Music track set to ${track.title}`,
+          beforeValue: project.music.title,
+          afterValue: track.title,
+        },
+      ],
+      pendingProposals: [],
+    };
+  }
 
   let nextEmotion: ReelEmotion | undefined;
   let nextTemplateId: ReelTemplateId | undefined;
   let nextParticle: ParticleKind | undefined;
   let nextMusicVol: number | undefined;
   let nextVoiceVol: number | undefined;
+  let nextAutoDuck: boolean | undefined;
   let nextFontSize: number | undefined;
   let nextFont: HindiSubtitleFont | undefined;
   let nextTextColor: string | undefined;
@@ -157,6 +340,7 @@ export function processCreativeAssistantCommand(
   let nextDuration: VideoDuration | undefined;
   let nextUseEmojis: boolean | undefined;
   let nextEffectIntensity: number | undefined;
+  let lineSpecificAnim: { lineIndex: number; anim: TextAnimationStyle } | undefined;
   const nextVisualEffects: Partial<VisualEffectsConfig> = {};
   let hasVisualEffectsChange = false;
   let triggerReplan = false;
@@ -164,24 +348,40 @@ export function processCreativeAssistantCommand(
   const isTemp =
     /\b(sirf is reel|is video|only this|temporary|abhi ke liye|once)\b/i.test(low);
 
-  // 0. YouTube Audio Library / Safe music guidance
-  if (/(youtube|copyright|royalty|license|ncs|audio library)/.test(low)) {
-    return {
-      replyText:
-        'Safe Music Tips:\n1. Open Music & Audio Studio and click "Open YouTube Audio Library" (https://www.youtube.com/audiolibrary) to download licensed MP3 tracks officially.\n2. Upload the downloaded MP3/WAV file in Music Studio and save it to your Private Music Library with attribution info.\n3. Or pick any of ReelSuno’s built-in Royalty-Free Studio tracks across all 11 mood categories.',
-      reason: 'Transparent licensing guidance (ReelSuno never scrapes YouTube or auto-labels uploads copyright-free).',
-      actionsApplied: [],
-      pendingProposals: [],
-    };
-  }
-
-  // 1. Music volume commands
-  if (/music|संगीत|gaana|गाना|song|background/.test(low)) {
-    if (/(kam|low|dheema|dhima|soft|quiet|down|halka|कम|धीमा)/.test(low)) {
+  // 1. Music volume / duck under voice commands
+  if (/(voice ke neeche|under voice|music ko voice|balance)/.test(low)) {
+    nextAutoDuck = true;
+    nextVoiceVol = Math.max(110, project.voiceover.volume || 100);
+    nextMusicVol = Math.min(34, project.music.volume);
+    actions.push({
+      id: `act-duck-${Date.now()}`,
+      label: `Auto-ducking enabled: Music ${nextMusicVol}%, Voice ${nextVoiceVol}%`,
+      beforeValue: `Music ${project.music.volume}%`,
+      afterValue: `Music ${nextMusicVol}%`,
+    });
+    if (project.voiceover.source === 'none') {
+      failedParts.push(
+        lang === 'english'
+          ? 'Note: No voice audio is uploaded yet — upload one in Voice Upload so ducking takes effect.'
+          : 'Note: Abhi koi voice file upload nahi hai — Voice Upload tab mein awaaz jodein tabhi ducking sunai degi.'
+      );
+    }
+  } else if (/music|संगीत|gaana|गाना|song|background music/.test(low)) {
+    const pctMatch = low.match(/(\d{1,3})\s*%/);
+    if (pctMatch) {
+      const clamped = Math.max(0, Math.min(100, Number(pctMatch[1])));
+      nextMusicVol = clamped;
+      actions.push({
+        id: `act-mvol-${Date.now()}`,
+        label: `Music volume set to ${clamped}%`,
+        beforeValue: `${project.music.volume}%`,
+        afterValue: `${clamped}%`,
+      });
+    } else if (/(kam|low|dheema|dhima|soft|quiet|down|halka|कम|धीमा)/.test(low)) {
       nextMusicVol = Math.max(12, project.music.volume - 16);
       actions.push({
         id: `act-mvol-${Date.now()}`,
-        label: `Music volume reduced to ${nextMusicVol}%`,
+        label: `Music volume set to ${nextMusicVol}%`,
         beforeValue: `${project.music.volume}%`,
         afterValue: `${nextMusicVol}%`,
       });
@@ -189,7 +389,7 @@ export function processCreativeAssistantCommand(
         id: `prop-mvol-${Date.now()}`,
         label: 'Preferred Music Volume',
         summary: `Remember music volume around ${nextMusicVol}% for future reels.`,
-        reason: `You asked to lower the music ("${input}").`,
+        reason: `You asked to lower the music.`,
         updates: { preferredMusicVolume: nextMusicVol },
         entry: {
           key: 'preferredMusicVolume',
@@ -205,78 +405,63 @@ export function processCreativeAssistantCommand(
       nextMusicVol = Math.min(95, project.music.volume + 16);
       actions.push({
         id: `act-mvol-${Date.now()}`,
-        label: `Music volume increased to ${nextMusicVol}%`,
+        label: `Music volume raised to ${nextMusicVol}%`,
         beforeValue: `${project.music.volume}%`,
         afterValue: `${nextMusicVol}%`,
       });
-      proposals.push({
-        id: `prop-mvol-${Date.now()}`,
-        label: 'Preferred Music Volume',
-        summary: `Remember louder music level (${nextMusicVol}%).`,
-        reason: `You asked to raise the music ("${input}").`,
-        updates: { preferredMusicVolume: nextMusicVol },
-        entry: {
-          key: 'preferredMusicVolume',
-          label: 'Background Music Volume',
-          value: `${nextMusicVol}%`,
-          category: 'audio',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
+    } else if (/(mute|band|off|chup|silence)/.test(low)) {
+      nextMusicVol = 0;
+      actions.push({
+        id: `act-mvol-mute-${Date.now()}`,
+        label: 'Music volume muted (0%)',
+        beforeValue: `${project.music.volume}%`,
+        afterValue: '0%',
       });
+    }
+    if (nextMusicVol !== undefined && project.music.source === 'none') {
+      failedParts.push(
+        lang === 'english'
+          ? 'Note: Music source is currently muted — choose a track in Music & Audio to hear it.'
+          : 'Note: Abhi koi music track selected nahi hai — sunne ke liye Music & Audio se track chunein.'
+      );
     }
   }
 
-  // 2. Voice volume / balance
-  if (/(voice|awaaz|awaz|आवाज़|आवाज|balance)/.test(low)) {
-    if (/(badhao|loud|clear|saaf|zyada|up|तेज़|बढ़ा|साफ़)/.test(low)) {
-      nextVoiceVol = Math.min(140, (project.voiceover.volume || 100) + 15);
+  // 2. Voice volume commands
+  if (/(voice|awaaz|awaz|आवाज़|आवाज)/.test(low) && !/(voice ke neeche|under voice|music ko voice)/.test(low)) {
+    const pctMatch = low.match(/voice[^0-9]*(\d{1,3})\s*%/);
+    if (pctMatch) {
+      const clamped = Math.max(20, Math.min(150, Number(pctMatch[1])));
+      nextVoiceVol = clamped;
       actions.push({
         id: `act-vvol-${Date.now()}`,
-        label: `Voice level raised to ${nextVoiceVol}%`,
+        label: `Voice volume set to ${clamped}%`,
+        beforeValue: `${project.voiceover.volume}%`,
+        afterValue: `${clamped}%`,
+      });
+    } else if (/(badhao|badha|loud|clear|saaf|zyada|up|tez|तेज़|बढ़ा|साफ़)/.test(low)) {
+      nextVoiceVol = Math.min(145, (project.voiceover.volume || 100) + 15);
+      actions.push({
+        id: `act-vvol-${Date.now()}`,
+        label: `Voice volume raised to ${nextVoiceVol}%`,
         beforeValue: `${project.voiceover.volume}%`,
         afterValue: `${nextVoiceVol}%`,
       });
-      proposals.push({
-        id: `prop-vvol-${Date.now()}`,
-        label: 'Preferred Voice Volume',
-        summary: `Keep uploaded voice level at ${nextVoiceVol}%.`,
-        reason: `You asked for clearer/louder voice.`,
-        updates: { preferredVoiceVolume: nextVoiceVol },
-        entry: {
-          key: 'preferredVoiceVolume',
-          label: 'Uploaded Voice Volume',
-          value: `${nextVoiceVol}%`,
-          category: 'audio',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
-      });
-    } else if (/balance/.test(low)) {
-      nextVoiceVol = 110;
-      nextMusicVol = 36;
+    } else if (/(kam|low|dheema|dhima|soft|down|कम)/.test(low)) {
+      nextVoiceVol = Math.max(40, (project.voiceover.volume || 100) - 15);
       actions.push({
-        id: `act-bal-${Date.now()}`,
-        label: 'Balanced Voice (110%) & Soft Music (36%)',
+        id: `act-vvol-${Date.now()}`,
+        label: `Voice volume lowered to ${nextVoiceVol}%`,
+        beforeValue: `${project.voiceover.volume}%`,
+        afterValue: `${nextVoiceVol}%`,
       });
-      proposals.push({
-        id: `prop-bal-${Date.now()}`,
-        label: 'Voice & Music Balance',
-        summary: 'Default to Voice 110% and soft ducked Music 36%.',
-        reason: 'Keeps spoken Hindi/Hinglish Shayari clearly audible above music.',
-        updates: { preferredVoiceVolume: 110, preferredMusicVolume: 36 },
-        entry: {
-          key: 'voiceMusicBalance',
-          label: 'Voice / Music Balance',
-          value: '110% / 36%',
-          category: 'audio',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
-      });
+    }
+    if (nextVoiceVol !== undefined && project.voiceover.source === 'none') {
+      failedParts.push(
+        lang === 'english'
+          ? 'Note: No voice recording is attached yet — upload your voice in Voice Upload first.'
+          : 'Note: Abhi koi voice upload nahi hai — pehle Voice Upload mein apni awaaz lagayein.'
+      );
     }
   }
 
@@ -290,22 +475,6 @@ export function processCreativeAssistantCommand(
         beforeValue: `${project.subtitleStyle.fontSize}px`,
         afterValue: `${nextFontSize}px`,
       });
-      proposals.push({
-        id: `prop-fs-${Date.now()}`,
-        label: 'Preferred Text Size',
-        summary: `Remember larger Shayari text (${nextFontSize}px).`,
-        reason: `You asked to make the Shayari text bigger.`,
-        updates: { preferredFontSize: nextFontSize },
-        entry: {
-          key: 'preferredFontSize',
-          label: 'Hindi Text Size',
-          value: `${nextFontSize}px`,
-          category: 'font',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
-      });
     } else if (/(chota|chhota|small|smaller|छोटा)/.test(low)) {
       nextFontSize = Math.max(36, (project.subtitleStyle.fontSize || 54) - 8);
       actions.push({
@@ -314,59 +483,32 @@ export function processCreativeAssistantCommand(
         beforeValue: `${project.subtitleStyle.fontSize}px`,
         afterValue: `${nextFontSize}px`,
       });
-      proposals.push({
-        id: `prop-fs-${Date.now()}`,
-        label: 'Preferred Text Size',
-        summary: `Remember compact Shayari text (${nextFontSize}px).`,
-        reason: 'You requested smaller text.',
-        updates: { preferredFontSize: nextFontSize },
-        entry: {
-          key: 'preferredFontSize',
-          label: 'Hindi Text Size',
-          value: `${nextFontSize}px`,
-          category: 'font',
-          sourceCommand: input,
-        },
-        temporaryOnly: isTemp,
-        createdAt: new Date().toISOString(),
-      });
     }
   }
 
   // 4. Colors & Golden Glow
   if (/(golden|gold|sona|sunehra|सुनहरा|गोल्डन)/.test(low)) {
-    nextGlowColor = '#FBBF24';
-    nextHighlightColor = '#FDE047';
-    if (/(glow|चमक|light|रोशनी)/.test(low)) {
-      nextAnimation = 'glow-breathing';
-      nextVisualEffects.glowBreathing = true;
+    const turnOff = /(hatao|remove|band|off|disable|मत|हटा)/.test(low) && !/(lagao|add|on|enable)/.test(low);
+    if (turnOff) {
+      nextVisualEffects.glowBreathing = false;
       hasVisualEffectsChange = true;
+      removedEffects.push('vfx:glowBreathing');
+      actions.push({ id: `act-gold-off-${Date.now()}`, label: 'Disabled Golden Glow breathing' });
+    } else {
+      nextGlowColor = '#FBBF24';
+      nextHighlightColor = '#FDE047';
+      if (/(glow|चमक|light|रोशनी|lagao)/.test(low)) {
+        nextAnimation = 'glow-breathing';
+        nextVisualEffects.glowBreathing = true;
+        hasVisualEffectsChange = true;
+        addedEffects.push('vfx:glowBreathing');
+      }
+      actions.push({
+        id: `act-gold-${Date.now()}`,
+        label: 'Applied Golden Glow (#FBBF24)',
+      });
     }
-    actions.push({
-      id: `act-gold-${Date.now()}`,
-      label: 'Applied Golden Glow & Gold highlight',
-    });
-    proposals.push({
-      id: `prop-gold-${Date.now()}`,
-      label: 'Golden Glow Style',
-      summary: 'Remember golden glow (#FBBF24) as your default highlight style.',
-      reason: 'You requested golden glow styling.',
-      updates: {
-        preferredGlowColor: '#FBBF24',
-        preferredHighlightColor: '#FDE047',
-        preferredAnimation: 'glow-breathing',
-      },
-      entry: {
-        key: 'preferredGlowColor',
-        label: 'Text Glow Style',
-        value: 'Golden Glow (#FBBF24)',
-        category: 'color',
-        sourceCommand: input,
-      },
-      temporaryOnly: isTemp,
-      createdAt: new Date().toISOString(),
-    });
-  } else if (/(pink|gulabi|गुलाबी|rose)/.test(low)) {
+  } else if (/(pink|gulabi|गुलाबी)/.test(low) && !/rose petal|template/.test(low)) {
     nextGlowColor = '#F472B6';
     nextHighlightColor = '#FBCFE8';
     actions.push({ id: `act-pink-${Date.now()}`, label: 'Applied Pink Glow accent' });
@@ -391,25 +533,9 @@ export function processCreativeAssistantCommand(
   if (nextFont) {
     actions.push({
       id: `act-font-${Date.now()}`,
-      label: `Switched Hindi font to ${nextFont}`,
+      label: `Font set to ${nextFont}`,
       beforeValue: project.subtitleStyle.fontFamily,
       afterValue: nextFont,
-    });
-    proposals.push({
-      id: `prop-font-${Date.now()}`,
-      label: 'Favourite Hindi Font',
-      summary: `Remember ${nextFont} as your default Devanagari font.`,
-      reason: `You selected ${nextFont}.`,
-      updates: { preferredFont: nextFont },
-      entry: {
-        key: 'preferredFont',
-        label: 'Favourite Hindi Font',
-        value: nextFont,
-        category: 'font',
-        sourceCommand: input,
-      },
-      temporaryOnly: isTemp,
-      createdAt: new Date().toISOString(),
     });
   }
 
@@ -419,179 +545,258 @@ export function processCreativeAssistantCommand(
   else if (/center|beech|बीच/.test(low)) nextAlign = 'center';
   if (nextAlign) {
     actions.push({ id: `act-align-${Date.now()}`, label: `Text alignment set to ${nextAlign}` });
-    proposals.push({
-      id: `prop-align-${Date.now()}`,
-      label: 'Text Alignment',
-      summary: `Remember ${nextAlign} alignment.`,
-      reason: 'Preference from your command.',
-      updates: { preferredTextAlign: nextAlign },
-      entry: {
-        key: 'preferredTextAlign',
-        label: 'Text Alignment',
-        value: nextAlign,
-        category: 'font',
-        sourceCommand: input,
-      },
-      temporaryOnly: isTemp,
-      createdAt: new Date().toISOString(),
-    });
   }
 
-  // 7. Advanced Text & Light Effects + Animations
+  // 7. Visual Effect Layers (Add OR Remove)
+  const isRemovalIntent = /(hatao|hatado|hata do|remove|band karo|band kardo|off karo|disable|no |without|हटा)/.test(low);
   if (/light[- ]?sweep|sweep/.test(low)) {
-    nextAnimation = 'light-sweep';
-    nextVisualEffects.lightSweep = true;
-    hasVisualEffectsChange = true;
-    actions.push({ id: `act-vfx-sweep-${Date.now()}`, label: 'Enabled Moving Light Sweep on text' });
+    if (isRemovalIntent && !/(add|lagao|enable|on)/.test(low)) {
+      nextVisualEffects.lightSweep = false;
+      hasVisualEffectsChange = true;
+      removedEffects.push('vfx:lightSweep');
+      actions.push({ id: `act-vfx-sweep-off-${Date.now()}`, label: 'Removed Moving Light Sweep' });
+    } else {
+      nextAnimation = 'light-sweep';
+      nextVisualEffects.lightSweep = true;
+      hasVisualEffectsChange = true;
+      addedEffects.push('vfx:lightSweep');
+      actions.push({ id: `act-vfx-sweep-${Date.now()}`, label: 'Enabled Moving Light Sweep' });
+    }
   }
   if (/shine|reflection/.test(low)) {
-    nextAnimation = 'text-shine';
-    nextVisualEffects.textReflection = true;
-    hasVisualEffectsChange = true;
-    actions.push({ id: `act-vfx-shine-${Date.now()}`, label: 'Enabled Text Shine & Reflection' });
+    if (isRemovalIntent && !/(add|lagao|enable|on)/.test(low)) {
+      nextVisualEffects.textReflection = false;
+      hasVisualEffectsChange = true;
+      removedEffects.push('vfx:textReflection');
+      actions.push({ id: `act-vfx-shine-off-${Date.now()}`, label: 'Removed Text Shine & Reflection' });
+    } else {
+      nextAnimation = 'text-shine';
+      nextVisualEffects.textReflection = true;
+      hasVisualEffectsChange = true;
+      addedEffects.push('vfx:textReflection');
+      actions.push({ id: `act-vfx-shine-${Date.now()}`, label: 'Enabled Text Shine & Reflection' });
+    }
   }
   if (/lens[- ]?flare|flare/.test(low)) {
-    nextVisualEffects.lensFlare = true;
-    hasVisualEffectsChange = true;
-    nextParticle = 'lens-flare';
-    actions.push({ id: `act-vfx-flare-${Date.now()}`, label: 'Enabled Cinema Lens Flare' });
+    if (isRemovalIntent && !/(add|lagao|enable|on)/.test(low)) {
+      nextVisualEffects.lensFlare = false;
+      hasVisualEffectsChange = true;
+      removedEffects.push('vfx:lensFlare');
+      if (project.particleType === 'lens-flare') nextParticle = 'none';
+      actions.push({ id: `act-vfx-flare-off-${Date.now()}`, label: 'Removed Cinema Lens Flare' });
+    } else {
+      nextVisualEffects.lensFlare = true;
+      hasVisualEffectsChange = true;
+      nextParticle = 'lens-flare';
+      addedEffects.push('vfx:lensFlare');
+      actions.push({ id: `act-vfx-flare-${Date.now()}`, label: 'Enabled Cinema Lens Flare' });
+    }
   }
   if (/light[- ]?rays|rays/.test(low)) {
-    nextVisualEffects.lightRays = true;
-    hasVisualEffectsChange = true;
-    nextParticle = nextParticle || 'rays';
-    actions.push({ id: `act-vfx-rays-${Date.now()}`, label: 'Enabled Atmospheric Light Rays' });
+    if (isRemovalIntent && !/(add|lagao|enable|on)/.test(low)) {
+      nextVisualEffects.lightRays = false;
+      hasVisualEffectsChange = true;
+      removedEffects.push('vfx:lightRays');
+      actions.push({ id: `act-vfx-rays-off-${Date.now()}`, label: 'Removed Atmospheric Light Rays' });
+    } else {
+      nextVisualEffects.lightRays = true;
+      hasVisualEffectsChange = true;
+      nextParticle = nextParticle || 'rays';
+      addedEffects.push('vfx:lightRays');
+      actions.push({ id: `act-vfx-rays-${Date.now()}`, label: 'Enabled Atmospheric Light Rays' });
+    }
   }
-  if (/breath/.test(low)) {
-    nextAnimation = 'glow-breathing';
-    nextVisualEffects.glowBreathing = true;
-    hasVisualEffectsChange = true;
-    actions.push({ id: `act-vfx-breath-${Date.now()}`, label: 'Enabled Soft Glow Breathing' });
+  if (/glow breathing|breath/.test(low)) {
+    if (isRemovalIntent && !/(add|lagao|enable|on)/.test(low)) {
+      nextVisualEffects.glowBreathing = false;
+      hasVisualEffectsChange = true;
+      removedEffects.push('vfx:glowBreathing');
+      actions.push({ id: `act-vfx-breath-off-${Date.now()}`, label: 'Disabled Glow Breathing' });
+    } else {
+      nextAnimation = 'glow-breathing';
+      nextVisualEffects.glowBreathing = true;
+      hasVisualEffectsChange = true;
+      addedEffects.push('vfx:glowBreathing');
+      actions.push({ id: `act-vfx-breath-${Date.now()}`, label: 'Enabled Soft Glow Breathing' });
+    }
   }
-  if (/blur[- ]?reveal|blur/.test(low)) nextAnimation = 'blur-reveal';
-  else if (/letter[- ]?by[- ]?letter|akshar|अक्षर-दर-अक्षर/.test(low)) nextAnimation = 'letter-by-letter';
-  else if (/word[- ]?by[- ]?word|ek ek shabd|शब्द/.test(low)) nextAnimation = 'word-by-word';
-  else if (/typewriter|टाइपराइटर/.test(low)) nextAnimation = 'typewriter';
-  else if (/neon|निऑन/.test(low)) nextAnimation = 'neon';
-  else if (/\b3d\b|depth/.test(low)) nextAnimation = '3d-pop';
-  else if (/float|फ़्लोट/.test(low)) nextAnimation = 'floating';
-  else if (/beat[- ]sync|beat/.test(low)) nextAnimation = 'beat-sync';
-  else if (/particle reveal|spark/.test(low)) {
-    nextAnimation = 'particle-reveal';
+
+  // 8. Text animation (Global OR Line-specific)
+  let detectedAnimToken: TextAnimationStyle | undefined;
+  if (/blur[- ]?reveal|blur/.test(low)) detectedAnimToken = 'blur-reveal';
+  else if (/letter[- ]?by[- ]?letter|akshar|अक्षर-दर-अक्षर/.test(low)) detectedAnimToken = 'letter-by-letter';
+  else if (/word[- ]?by[- ]?word|ek ek shabd/.test(low)) detectedAnimToken = 'word-by-word';
+  else if (/typewriter|टाइपराइटर/.test(low)) detectedAnimToken = 'typewriter';
+  else if (/neon|निऑन/.test(low)) detectedAnimToken = 'neon';
+  else if (/\b3d\b|depth/.test(low)) detectedAnimToken = '3d-pop';
+  else if (/float|फ़्लोट/.test(low)) detectedAnimToken = 'floating';
+  else if (/beat[- ]sync/.test(low)) detectedAnimToken = 'beat-sync';
+  else if (/particle reveal/.test(low)) {
+    detectedAnimToken = 'particle-reveal';
     nextParticle = nextParticle || 'sparks';
-  } else if (/cinematic zoom|zoom/.test(low) && /text|animation/.test(low)) nextAnimation = 'cinematic-zoom';
-  else if (/\bfade\b|फ़ेड/.test(low) && !/transition/.test(low)) nextAnimation = 'fade';
+  } else if (/cinematic zoom/.test(low)) detectedAnimToken = 'cinematic-zoom';
+  else if (/\bfade\b|फ़ेड/.test(low) && !/transition/.test(low)) detectedAnimToken = 'fade';
 
-  if (nextAnimation && !hasVisualEffectsChange) {
-    actions.push({ id: `act-anim-${Date.now()}`, label: `Text animation set to ${nextAnimation}` });
+  const targetsSpecificLine =
+    /\b(is line|this line|current line|line\s*\d+|pehli line|doosri line|dusri line|teesri line|aakhiri line|last line)\b/.test(
+      low
+    );
+
+  if (detectedAnimToken && targetsSpecificLine) {
+    const lineRes = resolveCurrentLineIndex(project, currentTimeSec, low);
+    if (lineRes.totalLines === 0) {
+      failedParts.push(
+        lang === 'english'
+          ? 'Could not apply line animation because there is no Shayari text in the active reel yet.'
+          : 'Line animation nahi lag paya kyunki active reel mein abhi koi shayari text nahi hai.'
+      );
+    } else if (
+      lineRes.requestedExplicit !== null &&
+      (lineRes.requestedExplicit < 1 || lineRes.requestedExplicit > lineRes.totalLines)
+    ) {
+      failedParts.push(
+        lang === 'english'
+          ? `Line ${lineRes.requestedExplicit} does not exist (active Shayari has ${lineRes.totalLines} lines).`
+          : `Line ${lineRes.requestedExplicit} available nahi hai (aapki shayari mein sirf ${lineRes.totalLines} lines hain).`
+      );
+    } else {
+      lineSpecificAnim = { lineIndex: lineRes.targetIndex, anim: detectedAnimToken };
+      actions.push({
+        id: `act-line-anim-${Date.now()}`,
+        label: `Line ${lineRes.targetIndex + 1} animation set to ${detectedAnimToken}`,
+      });
+    }
+  } else if (detectedAnimToken) {
+    nextAnimation = detectedAnimToken;
+    actions.push({ id: `act-anim-${Date.now()}`, label: `Text animation set to ${detectedAnimToken}` });
   }
 
-  // Dust / Smoke / Sparks direct particle requests
-  if (/dust|धूल/.test(low)) {
-    nextParticle = 'dust';
-    actions.push({ id: `act-part-dust-${Date.now()}`, label: 'Added Smoke & Dust particles' });
-  } else if (/smoke|धुआँ/.test(low) && !nextEmotion) {
-    nextParticle = 'smoke';
-    actions.push({ id: `act-part-smoke-${Date.now()}`, label: 'Added Atmospheric Smoke particles' });
-  } else if (/spark|चिंगारी/.test(low) && !nextEmotion) {
-    nextParticle = 'sparks';
-    actions.push({ id: `act-part-sparks-${Date.now()}`, label: 'Added Spark particles' });
+  // 9. Explicit Particle Controls (Reduce / Remove / Add)
+  const particleMentioned = /particle|petals|rose petals|rain|mist|embers|broken glass|dust|smoke|spark|fireflies|bokeh|fog/.test(low);
+  if (particleMentioned) {
+    if (/(hatao|hatado|hata do|remove|band|off|none|clear)/.test(low)) {
+      if (project.particleType && project.particleType !== 'none') {
+        removedEffects.push(`particle:${project.particleType}`);
+      }
+      nextParticle = 'none';
+      actions.push({
+        id: `act-part-none-${Date.now()}`,
+        label: 'Removed particles',
+        beforeValue: project.particleType || 'none',
+        afterValue: 'none',
+      });
+    } else if (/(kam|halka|soft|reduce|less|low|कम)/.test(low)) {
+      nextEffectIntensity = Math.max(20, (project.effectIntensity ?? 75) - 25);
+      actions.push({
+        id: `act-part-less-${Date.now()}`,
+        label: `Particle & effect intensity reduced to ${nextEffectIntensity}%`,
+        beforeValue: `${project.effectIntensity ?? 75}%`,
+        afterValue: `${nextEffectIntensity}%`,
+      });
+    } else if (/dust|धूल/.test(low)) {
+      nextParticle = 'dust';
+      addedEffects.push('particle:dust');
+      actions.push({ id: `act-part-dust-${Date.now()}`, label: 'Added Dust particles' });
+    } else if (/smoke|धुआँ/.test(low)) {
+      nextParticle = 'smoke';
+      addedEffects.push('particle:smoke');
+      actions.push({ id: `act-part-smoke-${Date.now()}`, label: 'Added Smoke particles' });
+    } else if (/spark|चिंगारी/.test(low)) {
+      nextParticle = 'sparks';
+      addedEffects.push('particle:sparks');
+      actions.push({ id: `act-part-sparks-${Date.now()}`, label: 'Added Spark particles' });
+    } else if (/firefl/.test(low)) {
+      nextParticle = 'fireflies';
+      addedEffects.push('particle:fireflies');
+      actions.push({ id: `act-part-ff-${Date.now()}`, label: 'Added Fireflies particles' });
+    } else if (/bokeh/.test(low)) {
+      nextParticle = 'bokeh';
+      addedEffects.push('particle:bokeh');
+      actions.push({ id: `act-part-bk-${Date.now()}`, label: 'Added Warm Bokeh particles' });
+    } else if (/fog/.test(low)) {
+      nextParticle = 'fog';
+      addedEffects.push('particle:fog');
+      actions.push({ id: `act-part-fog-${Date.now()}`, label: 'Added Moody Fog particles' });
+    } else if (/mist/.test(low)) {
+      nextParticle = 'mist';
+      addedEffects.push('particle:mist');
+      actions.push({ id: `act-part-mist-${Date.now()}`, label: 'Added Soft Mist particles' });
+    } else if (/ember/.test(low)) {
+      nextParticle = 'embers';
+      addedEffects.push('particle:embers');
+      actions.push({ id: `act-part-emb-${Date.now()}`, label: 'Added Slow Embers particles' });
+    }
   }
 
-  // 8. Animation speed
-  if (/(slow|dheere|dhire|धीरे)/.test(low)) {
+  // 10. Speed, Transitions, Duration, Emojis
+  if (/(slow|dheere|dhire|धीरे)/.test(low) && /(speed|text|animation)/.test(low)) {
     nextAnimSpeed = 0.75;
     actions.push({ id: `act-spd-${Date.now()}`, label: 'Animation speed slowed (0.75x)' });
-  } else if (/(fast|tez|तेज़|quick)/.test(low)) {
+  } else if (/(fast|tez|तेज़|quick)/.test(low) && /(speed|text|animation)/.test(low)) {
     nextAnimSpeed = 1.35;
     actions.push({ id: `act-spd-${Date.now()}`, label: 'Animation speed increased (1.35x)' });
   }
 
-  // 9. Transitions
   if (/slide[- ]?up/.test(low)) nextTransition = 'slide-up';
   else if (/zoom[- ]?dissolve/.test(low)) nextTransition = 'zoom-dissolve';
-  else if (/soft[- ]?flash|flash/.test(low)) nextTransition = 'soft-flash';
-  else if (/crossfade|fade transition/.test(low)) nextTransition = 'crossfade';
+  else if (/soft[- ]?flash/.test(low)) nextTransition = 'soft-flash';
+  else if (/crossfade/.test(low)) nextTransition = 'crossfade';
   if (nextTransition) {
-    actions.push({ id: `act-tr-${Date.now()}`, label: `Scene transition set to ${nextTransition}` });
+    actions.push({ id: `act-tr-${Date.now()}`, label: `Transition set to ${nextTransition}` });
   }
 
-  // 10. Duration
   if (/\b15\s*(s|sec|second)/.test(low)) nextDuration = 15;
   else if (/\b30\s*(s|sec|second)/.test(low)) nextDuration = 30;
   else if (/\b45\s*(s|sec|second)/.test(low)) nextDuration = 45;
   else if (/\b60\s*(s|sec|second)/.test(low)) nextDuration = 60;
   if (nextDuration) {
-    actions.push({ id: `act-dur-${Date.now()}`, label: `Reel duration set to ${nextDuration}s` });
-    proposals.push({
-      id: `prop-dur-${Date.now()}`,
-      label: 'Preferred Reel Duration',
-      summary: `Remember ${nextDuration}s as your default Reel length.`,
-      reason: `You requested a ${nextDuration}-second reel.`,
-      updates: { preferredDuration: nextDuration },
-      entry: {
-        key: 'preferredDuration',
-        label: 'Preferred Reel Duration',
-        value: `${nextDuration}s`,
-        category: 'duration',
-        sourceCommand: input,
-      },
-      temporaryOnly: isTemp,
-      createdAt: new Date().toISOString(),
-    });
+    actions.push({ id: `act-dur-${Date.now()}`, label: `Duration set to ${nextDuration}s` });
   }
 
-  // 11. Emojis
   if (/emoji/.test(low)) {
-    if (/(band|hata|no|off|remove|without|मत|हटा)/.test(low)) {
-      nextUseEmojis = false;
-      actions.push({ id: `act-em-${Date.now()}`, label: 'Disabled emojis on Shayari lines' });
-    } else {
-      nextUseEmojis = true;
-      actions.push({ id: `act-em-${Date.now()}`, label: 'Enabled matching emotion emojis' });
-    }
-    proposals.push({
-      id: `prop-em-${Date.now()}`,
-      label: 'Emoji Preference',
-      summary: nextUseEmojis ? 'Include subtle emotion emojis on Shayari lines.' : 'Keep Shayari reels clean without emojis.',
-      reason: 'Based on your emoji instruction.',
-      updates: { preferredUseEmojis: nextUseEmojis },
-      entry: {
-        key: 'preferredUseEmojis',
-        label: 'Use Emojis',
-        value: nextUseEmojis ? 'Enabled' : 'Disabled',
-        category: 'effect',
-        sourceCommand: input,
-      },
-      temporaryOnly: isTemp,
-      createdAt: new Date().toISOString(),
+    nextUseEmojis = !/(band|hata|no|off|remove|without|मत|हटा)/.test(low);
+    actions.push({
+      id: `act-em-${Date.now()}`,
+      label: nextUseEmojis ? 'Enabled emotion emojis' : 'Removed emojis',
     });
   }
 
-  // 12A. Match any of the 30 Built-in Templates by name or id
+  // 11A. Match Built-in Templates by exact name or id
   for (const tpl of REEL_TEMPLATES) {
     const idSpaced = tpl.id.replace(/-/g, ' ');
     if (low.includes(tpl.name.toLowerCase()) || low.includes(idSpaced) || low.includes(tpl.id)) {
       nextTemplateId = tpl.id;
       nextEmotion = tpl.emotion;
-      nextParticle = nextParticle || tpl.particleType;
-      nextAnimation = nextAnimation || tpl.animation;
-      nextFont = nextFont || tpl.fontFamily;
-      nextGlowColor = nextGlowColor || tpl.glowColor;
-      nextHighlightColor = nextHighlightColor || tpl.highlightColor;
-      nextTextColor = nextTextColor || tpl.textColor;
-      nextTransition = nextTransition || tpl.transition;
+      nextParticle = nextParticle ?? tpl.particleType;
+      nextAnimation = nextAnimation ?? tpl.animation;
+      nextFont = nextFont ?? tpl.fontFamily;
+      nextGlowColor = nextGlowColor ?? tpl.glowColor;
+      nextHighlightColor = nextHighlightColor ?? tpl.highlightColor;
+      nextTextColor = nextTextColor ?? tpl.textColor;
+      nextTransition = nextTransition ?? tpl.transition;
       triggerReplan = true;
       actions.push({
         id: `act-tpl-${Date.now()}`,
-        label: `Applied "${tpl.name}" template (${tpl.lighting}, ${tpl.particleType})`,
+        label: `Applied "${tpl.name}" template`,
+        beforeValue: project.reelTemplate || 'ai-auto',
+        afterValue: tpl.id,
       });
       break;
     }
   }
 
-  // 12B. Match all 11+ Emotions & Thematic Moods
-  if (!nextEmotion) {
+  // Honest check if user named a non-existent template with "template apply karo"
+  if (!nextTemplateId && /\btemplate\b/.test(low) && /(apply|lagao|use|set|chahiye)/.test(low) && !/kaunsa|which|recommend|suggest/.test(low)) {
+    const sampleTpls = REEL_TEMPLATES.slice(0, 6).map((t) => t.name).join(', ');
+    failedParts.push(
+      lang === 'english'
+        ? `Requested template was not found. Available templates include: ${sampleTpls}.`
+        : `Aapka bataya hua template available nahi hai. Kuch built-in templates: ${sampleTpls}.`
+    );
+  }
+
+  // 11B. Match Mood / Emotion
+  if (!nextEmotion && !particleMentioned) {
     const emotionKeys: ReelEmotion[] = [
       'romantic',
       'sad',
@@ -614,11 +819,11 @@ export function processCreativeAssistantCommand(
     ];
     for (const em of emotionKeys) {
       const matchedAlias =
-        low.includes(em) ||
+        new RegExp(`\\b${em}\\b`).test(low) ||
         (em === 'motivation' && /hausla|हौसला/.test(low)) ||
-        (em === 'romantic' && /rose|petal|गुलाब|रोमांटिक|pyaar|ishq/.test(low)) ||
-        (em === 'sad' && /rain|barish|बारिश|उदास/.test(low)) ||
-        (em === 'anger' && /gussa|rage|fury|aag|ग़ुस्सा/.test(low)) ||
+        (em === 'romantic' && /rose|गुलाब|रोमांटिक|pyaar|ishq/.test(low)) ||
+        (em === 'sad' && /barish|बारिश|उदास/.test(low)) ||
+        (em === 'anger' && /gussa|rage|fury|ग़ुस्सा/.test(low)) ||
         (em === 'hope' && /umeed|ummeed|उम्मीद|savera/.test(low)) ||
         (em === 'peace' && /sukoon|shanti|calm|सुकून/.test(low)) ||
         (em === 'nostalgia' && /yaad|memories|पुरानी|यादें/.test(low)) ||
@@ -634,55 +839,48 @@ export function processCreativeAssistantCommand(
         const preset = EMOTION_PRESETS[em];
         actions.push({
           id: `act-emstyle-${Date.now()}`,
-          label: `Applied ${preset.label} (${preset.particleType.replace('-', ' ')}, ${preset.lighting})`,
+          label: `Mood set to ${preset.label} (${preset.particleType.replace('-', ' ')})`,
+          beforeValue: project.emotion || 'romantic',
+          afterValue: em,
         });
         break;
       }
     }
+  } else if (!nextEmotion && particleMentioned && !/(kam|halka|soft|reduce|less|low|hatao|remove|band|off|none)/.test(low)) {
+    if (/rose petal|petal/.test(low)) {
+      nextParticle = 'rose-petals';
+      addedEffects.push('particle:rose-petals');
+      actions.push({ id: `act-part-rose-${Date.now()}`, label: 'Added Rose Petals particles' });
+    } else if (/rain/.test(low)) {
+      nextParticle = 'rain';
+      addedEffects.push('particle:rain');
+      actions.push({ id: `act-part-rain-${Date.now()}`, label: 'Added Rain Streaks particles' });
+    }
   }
 
-  // 13. Effect intensity
-  if (/(effect|particle|rain|glow|lighting|light)/.test(low)) {
-    if (/(strong|zyada|heavy|intense|tez|बढ़ा|improve|better|enhance)/.test(low)) {
+  // 12. General Effect intensity boost/reduce
+  if (/(effect|glow|lighting|light)/.test(low) && nextEffectIntensity === undefined) {
+    if (/(strong|zyada|heavy|intense|tez|बढ़ा|enhance)/.test(low)) {
       nextEffectIntensity = Math.min(100, (project.effectIntensity ?? 75) + 15);
-      actions.push({ id: `act-eff-${Date.now()}`, label: `Effect intensity raised to ${nextEffectIntensity}%` });
-    } else if (/(soft|light|halka|subtle|kam|कम|हल्का)/.test(low)) {
+      actions.push({ id: `act-eff-${Date.now()}`, label: `Effect intensity set to ${nextEffectIntensity}%` });
+    } else if (/(soft|halka|subtle|kam|कम|हल्का)/.test(low) && !/music/.test(low)) {
       nextEffectIntensity = Math.max(20, (project.effectIntensity ?? 75) - 20);
       actions.push({ id: `act-eff-${Date.now()}`, label: `Effect intensity softened to ${nextEffectIntensity}%` });
     }
   }
 
-  // 14. Auto-plan / analyze Shayari
-  if (/plan|analyze|suggest|auto|scene|बनाओ|सजेशन/.test(low) && project.shayariText.trim()) {
-    triggerReplan = true;
-    const detected = detectEmotionFromText(project.shayariText, nextEmotion || project.emotion || 'romantic');
-    nextEmotion = nextEmotion || detected.emotion;
-    actions.push({
-      id: `act-plan-${Date.now()}`,
-      label: `Auto-planned scenes for "${EMOTION_PRESETS[nextEmotion].label}" mood`,
-    });
-  }
-
-  // If no explicit command matched, offer transparent rule-based analysis of current Shayari
+  // If zero valid editor changes were extracted
   if (actions.length === 0) {
-    if (project.shayariText.trim()) {
-      const detected = detectEmotionFromText(project.shayariText, project.emotion || 'romantic');
-      const preset = EMOTION_PRESETS[detected.emotion];
-      const tpl = getBuiltInTemplateById('ai-auto', detected.emotion);
-      return {
-        replyText: `मैंने आपकी शायरी पढ़ी! यह "${preset.label} (${preset.labelHindi})" मूड की लग रही है।\n\nRecommended Template: ${tpl.name} (${tpl.nameHindi})\nLighting & Effect: ${preset.lighting}, ${preset.particleType.replace('-', ' ')}, ${preset.fontFamily}.\n\nTry commands like:\n• "Apply Royal Rajasthan template"\n• "Add Moving Light Sweep and Golden Glow"\n• "Music thoda kam karo"\n• "Hope mood aur Dreamy Sky lagao"`,
-        reason: `Local keyword emotion analysis${detected.matchedKeywords.length ? ` (matched: ${detected.matchedKeywords.join(', ')})` : ''}.`,
-        actionsApplied: [],
-        pendingProposals: [],
-      };
-    }
-
     return {
       replyText:
-        'नमस्ते! मैं आपका ReelSuno AI Creative Director हूँ। पहले शायरी लिखें या कोई आसान कमांड बोलें:\n• "Apply Purple Galaxy template"\n• "Add light sweep and lens flare"\n• "Shayari ka text bada rakho aur golden glow lagao"\n• "Voice aur music balance rakho"\n• "How to get safe YouTube music?"',
-      reason: 'Transparent local creative-rules engine — works cleanly in-browser without external AI APIs.',
+        failedParts.length > 0
+          ? failedParts.join('\n')
+          : lang === 'english'
+            ? 'I could not match a supported reel edit in that message. Try things like "Lower the music", "Apply Royal Rajasthan template", "Set mood to sad", or "Apply fade animation to this line".'
+            : 'Mujhe is command mein koi supported reel edit nahi mila. Aap aise bol sakte hain: "Music thoda kam karo", "Golden glow lagao", "Mood sad kar do", ya "Royal Rajasthan template apply karo".',
       actionsApplied: [],
       pendingProposals: [],
+      failedParts,
     };
   }
 
@@ -736,6 +934,7 @@ export function processCreativeAssistantCommand(
       music: {
         ...prev.music,
         volume: nextMusicVol ?? prev.music.volume,
+        autoDuckWhenVoicePlays: nextAutoDuck ?? prev.music.autoDuckWhenVoicePlays,
       },
       voiceover: {
         ...prev.voiceover,
@@ -806,32 +1005,628 @@ export function processCreativeAssistantCommand(
       };
     }
 
+    // Apply line-specific animation update on kineticPlan, scenePlan, and subtitles
+    if (lineSpecificAnim) {
+      const { lineIndex, anim } = lineSpecificAnim;
+      const baseScenes =
+        updated.scenePlan && updated.scenePlan.length > 0
+          ? updated.scenePlan
+          : buildRuleBasedScenePlan({
+              shayariText: updated.shayariText,
+              durationSec: updated.duration,
+              overrideEmotion: updated.emotion,
+              preferences: prefs,
+            });
+      const baseKinetic =
+        updated.kineticPlan && updated.kineticPlan.length > 0
+          ? updated.kineticPlan
+          : buildKineticTypographyPlan({
+              shayariText: updated.shayariText,
+              durationSec: updated.duration,
+              overrideEmotion: updated.emotion,
+            });
+      const baseSubs =
+        updated.subtitles && updated.subtitles.length > 0
+          ? updated.subtitles
+          : scenePlanToSubtitleCues(baseScenes, updated.duration);
+
+      const targetMotion = mapAnimationToKineticMotion(anim);
+      updated = {
+        ...updated,
+        scenePlan: baseScenes.map((s, idx) =>
+          idx === lineIndex ? { ...s, animation: anim } : s
+        ),
+        subtitles: baseSubs.map((sub, idx) =>
+          idx === lineIndex ? { ...sub, animation: anim } : sub
+        ),
+        kineticPlan: baseKinetic.map((kl, idx) =>
+          idx === lineIndex
+            ? {
+                ...kl,
+                words: kl.words.map((w) => ({ ...w, motionType: targetMotion, stillHold: false })),
+              }
+            : kl
+        ),
+      };
+    }
+
     return updated;
   };
 
-  const replyLines = [
-    `Done! Maine ${actions.length} change apply kar diye hain:`,
-    ...actions.map((a) => `• ${a.label}`),
-  ];
+  // Natural conversational confirmation (not robotic "Done! 1 change applied")
+  let replyText = '';
+  if (actions.length === 1) {
+    replyText =
+      lang === 'english'
+        ? `Updated: ${actions[0].label}.`
+        : `Ho gaya — ${actions[0].label}.`;
+  } else {
+    replyText =
+      lang === 'english'
+        ? `Applied these changes to your reel:\n• ${actions.map((a) => a.label).join('\n• ')}`
+        : `Yeh changes aapki reel mein apply kar diye hain:\n• ${actions.map((a) => a.label).join('\n• ')}`;
+  }
 
-  if (proposals.length > 0 && prefs.learningEnabled) {
-    replyLines.push(
-      '',
-      'Kya main in pasand ko aapki "My Learning Preferences" mein future reels ke liye save kar doon? Neeche Approve ya Skip dabayein.'
-    );
-  } else if (proposals.length > 0 && !prefs.learningEnabled) {
-    replyLines.push(
-      '',
-      'Note: Learning memory abhi paused hai, isliye yeh changes sirf current reel mein apply hue hain.'
-    );
+  if (failedParts.length > 0) {
+    replyText += `\n\n${failedParts.join('\n')}`;
   }
 
   return {
-    replyText: replyLines.join('\n'),
-    reason: 'Applied deterministically via transparent ReelSuno creative rules — no external AI API used.',
+    replyText,
     projectUpdater,
     actionsApplied: actions,
     pendingProposals: prefs.learningEnabled ? proposals : [],
+    failedParts,
+    addedEffects,
+    removedEffects,
   };
 }
 
+function answerUserHistoryQuestion(
+  input: string,
+  ctx: CompanionContext,
+  lang: UserLangStyle
+): { matched: boolean; replyText: string } {
+  const low = input.toLowerCase();
+  const isHistoryQuery =
+    /(pichli|pichle|pehle|last|previous|past|history|banaya|banayi|changes kiye|kya kiya|saved preferences|meri preferences|meri pasand|kya banaya)/.test(
+      low
+    );
+  if (!isHistoryQuery) return { matched: false, replyText: '' };
+
+  const userProjects = ctx.projects.filter((p) => !p.isDemo);
+  const latestProject = userProjects[0] || null;
+  const latestDownload = ctx.downloads[0] || null;
+  const hinglish = lang !== 'english';
+
+  // 1. "Pichli baar tumne kya changes kiye the?" / Past assistant changes
+  if (/(changes|change|badla|badlaav|edit|edits|kya kiya)/.test(low)) {
+    const pastApplied = ctx.history
+      .filter((m) => m.role === 'assistant' && m.actionsApplied && m.actionsApplied.length > 0)
+      .slice(-4)
+      .flatMap((m) => m.actionsApplied!.map((a) => a.label));
+    const recentLearning = ctx.individualMemory?.learningHistory?.slice(0, 4).map((h) => h.summary) || [];
+
+    if (pastApplied.length === 0 && recentLearning.length === 0) {
+      return {
+        matched: true,
+        replyText: hinglish
+          ? 'Is account/session mein abhi pichle assistant changes ka koi record available nahi hai.'
+          : 'There is no recorded history of previous assistant changes for this account yet.',
+      };
+    }
+    const items = pastApplied.length > 0 ? pastApplied : recentLearning;
+    return {
+      matched: true,
+      replyText: hinglish
+        ? `Pichle recorded changes:\n• ${items.slice(0, 6).join('\n• ')}`
+        : `Recent recorded changes:\n• ${items.slice(0, 6).join('\n• ')}`,
+    };
+  }
+
+  // 2. "Meri last reel mein kaunsa music tha?"
+  if (/(music|gaana|song|track|audio)/.test(low)) {
+    if (latestProject && latestProject.music) {
+      const m = latestProject.music;
+      return {
+        matched: true,
+        replyText: hinglish
+          ? `Aapki pichli saved reel "${latestProject.title}" mein "${m.title}" (${m.category}, ${m.volume}% volume${m.detectedBpm ? `, ${m.detectedBpm} BPM` : ''}) use hua tha.`
+          : `Your last saved reel "${latestProject.title}" used "${m.title}" (${m.category}, ${m.volume}% volume${m.detectedBpm ? `, ${m.detectedBpm} BPM` : ''}).`,
+      };
+    }
+    const lastEv = ctx.individualMemory?.recentEvents?.[0];
+    if (lastEv) {
+      return {
+        matched: true,
+        replyText: hinglish
+          ? `Aapke pichle reel session mein ${lastEv.musicCategory} mood ka music (${lastEv.musicVolume}% volume par) record hua tha.`
+          : `Your previous session recorded ${lastEv.musicCategory} music at ${lastEv.musicVolume}% volume.`,
+      };
+    }
+    return {
+      matched: true,
+      replyText: hinglish
+        ? 'Aapki pichli reel ke music ka koi saved record abhi available nahi hai.'
+        : 'No saved music history is available for your previous reels yet.',
+    };
+  }
+
+  // 3. "Meri saved preferences kya hain?"
+  if (/(preference|pasand|defaults|memory)/.test(low)) {
+    const p = ctx.preferences;
+    const statusLine = p.learningEnabled
+      ? hinglish
+        ? 'Learning memory: Active'
+        : 'Learning memory: Active'
+      : hinglish
+        ? 'Learning memory: Paused'
+        : 'Learning memory: Paused';
+    const base = hinglish
+      ? `Aapki saved preferences:\n• Font: ${p.preferredFont} (${p.preferredFontSize}px)\n• Animation: ${p.preferredAnimation} · Transition: ${p.preferredTransition}\n• Music Volume: ${p.preferredMusicVolume}% · Voice Volume: ${p.preferredVoiceVolume}%\n• Duration: ${p.preferredDuration}s\n• ${statusLine}`
+      : `Your saved preferences:\n• Font: ${p.preferredFont} (${p.preferredFontSize}px)\n• Animation: ${p.preferredAnimation} · Transition: ${p.preferredTransition}\n• Music Volume: ${p.preferredMusicVolume}% · Voice Volume: ${p.preferredVoiceVolume}%\n• Duration: ${p.preferredDuration}s\n• ${statusLine}`;
+    return { matched: true, replyText: base };
+  }
+
+  // 4. "Maine pichli baar kaunsi shayari banayi thi?" / "Maine pehle kya banaya tha?"
+  if (!latestProject && !latestDownload) {
+    return {
+      matched: true,
+      replyText: hinglish
+        ? 'Is account par abhi koi pichli saved shayari ya reel history available nahi hai. Jab aap reel Save ya Export karenge toh main usse yaad rakhunga.'
+        : 'No saved reel or Shayari history is available for this account yet. Save or export a reel and I will remember it here.',
+    };
+  }
+
+  if (latestProject) {
+    const excerpt = latestProject.shayariText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' / ');
+    const exportNote = latestDownload
+      ? hinglish
+        ? `\nLast export: "${latestDownload.projectTitle}" (${latestDownload.resolution})`
+        : `\nLast export: "${latestDownload.projectTitle}" (${latestDownload.resolution})`
+      : '';
+    return {
+      matched: true,
+      replyText: hinglish
+        ? `Aapki pichli saved reel "${latestProject.title}" thi (Mood: ${latestProject.emotion || 'custom'}, Template: ${latestProject.reelTemplate || 'ai-auto'}).\nShayari: "${excerpt || 'No text saved'}"${exportNote}`
+        : `Your last saved reel was "${latestProject.title}" (Mood: ${latestProject.emotion || 'custom'}, Template: ${latestProject.reelTemplate || 'ai-auto'}).\nShayari: "${excerpt || 'No text saved'}"${exportNote}`,
+    };
+  }
+
+  return {
+    matched: true,
+    replyText: hinglish
+      ? `Aapki last exported video "${latestDownload!.projectTitle}" (${latestDownload!.resolution}) thi.`
+      : `Your last exported video was "${latestDownload!.projectTitle}" (${latestDownload!.resolution}).`,
+  };
+}
+
+function getMusicInstrumentsAndBpmHint(emotion: ReelEmotion): {
+  instruments: string;
+  bpmRange: string;
+  searchQuery: string;
+} {
+  switch (emotion) {
+    case 'sad':
+    case 'heartbreak':
+      return {
+        instruments: 'soft minor piano, bansuri flute & gentle rain ambience',
+        bpmRange: '56–68 BPM',
+        searchQuery: 'emotional sad hindi shayari piano bansuri instrumental no copyright',
+      };
+    case 'nostalgia':
+    case 'memories':
+      return {
+        instruments: 'warm acoustic guitar, felt piano & lo-fi vinyl texture',
+        bpmRange: '64–74 BPM',
+        searchQuery: 'nostalgic hindi shayari lofi acoustic piano instrumental no copyright',
+      };
+    case 'motivation':
+    case 'motivational':
+    case 'patriotic':
+      return {
+        instruments: 'cinematic strings, deep drums & uplifting pulse',
+        bpmRange: '86–104 BPM',
+        searchQuery: 'motivational hindi poetry cinematic orchestral background music no copyright',
+      };
+    case 'attitude':
+    case 'anger':
+      return {
+        instruments: 'deep 808 bass, dark synth pulse & crisp trap percussion',
+        bpmRange: '88–100 BPM',
+        searchQuery: 'attitude shayari dark beat instrumental background music no copyright',
+      };
+    case 'spiritual':
+    case 'devotional':
+    case 'peace':
+      return {
+        instruments: 'meditative flute, tanpura drone & soft temple chimes',
+        bpmRange: '58–70 BPM',
+        searchQuery: 'peaceful spiritual bansuri meditation instrumental no copyright',
+      };
+    case 'romantic':
+    default:
+      return {
+        instruments: 'warm velvet strings, felt piano & soft acoustic plucks',
+        bpmRange: '66–76 BPM',
+        searchQuery: 'romantic hindi shayari soft piano violin instrumental no copyright',
+      };
+  }
+}
+
+export async function processCompanionMessage(
+  rawInput: string,
+  ctx: CompanionContext
+): Promise<AssistantResponse> {
+  const input = rawInput.trim();
+  if (!input) {
+    return {
+      replyText: 'Apna sawal ya editing command likhein.',
+      actionsApplied: [],
+      pendingProposals: [],
+    };
+  }
+
+  const low = input.toLowerCase();
+  const lang = detectUserLanguageStyle(input);
+  const hinglish = lang !== 'english';
+
+  // 1. Refuse illegal YouTube scraping/downloading/MP3 extraction cleanly
+  if (
+    /(download|rip|extract|convert|mp3).*youtube|youtube.*(download|rip|extract|convert|mp3)/.test(
+      low
+    )
+  ) {
+    return {
+      replyText: hinglish
+        ? 'ReelSuno YouTube videos se audio extract ya MP3 download nahi karta. Aap Music & Audio tab se YouTube Audio Library ke licensed MP3 download karke upload kar sakte hain, ya ReelSuno ke built-in Royalty-Free tracks use kar sakte hain.'
+        : 'ReelSuno never extracts or downloads audio from YouTube videos. You can download licensed tracks from YouTube Audio Library and upload your MP3/WAV in Music & Audio, or select one of ReelSuno’s built-in Royalty-Free tracks.',
+      actionsApplied: [],
+      pendingProposals: [],
+      musicLinks: [
+        {
+          title: 'Open YouTube Audio Library',
+          url: 'https://www.youtube.com/audiolibrary',
+          subtitle: 'Official licensed MP3 downloads',
+          kind: 'youtube-audio-library',
+        },
+      ],
+    };
+  }
+
+  // 2. YouTube URL pasted for metadata inspection
+  const ytUrlMatch = input.match(/https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/[^\s]+/i);
+  if (ytUrlMatch) {
+    const pastedUrl = ytUrlMatch[0];
+    try {
+      const resp = await fetch(`/api/youtube/inspect?url=${encodeURIComponent(pastedUrl)}`);
+      const data = (await resp.json()) as {
+        error?: string;
+        videoId?: string;
+        canonicalUrl?: string;
+        title?: string | null;
+        channelTitle?: string | null;
+        configured?: boolean;
+      };
+      if (!resp.ok) {
+        return {
+          replyText: data.error || 'Could not inspect that YouTube link.',
+          actionsApplied: [],
+          pendingProposals: [],
+        };
+      }
+      const metaLines: string[] = [];
+      if (data.title) {
+        metaLines.push(`Title: ${data.title}${data.channelTitle ? ` — ${data.channelTitle}` : ''}`);
+      } else {
+        metaLines.push(`Video ID: ${data.videoId}`);
+        metaLines.push(
+          hinglish
+            ? 'Official YouTube metadata API key server par configured nahi hai (ya network offline hai), isliye title fetch nahi ho saka.'
+            : 'Official YouTube Data API metadata could not be fetched (API key not configured or offline).'
+        );
+      }
+      metaLines.push(
+        hinglish
+          ? 'Note: Exported MP4 reels ke liye YouTube stream extract nahi hota — sirf apna owned/licensed MP3/WAV upload ya studio library music use karein.'
+          : 'Reminder: YouTube streams are never extracted into exported MP4s — upload an authorized MP3/WAV or pick a built-in studio track for export.'
+      );
+      return {
+        replyText: metaLines.join('\n'),
+        actionsApplied: [],
+        pendingProposals: [],
+        musicLinks: data.canonicalUrl
+          ? [
+              {
+                title: data.title || `Watch on YouTube (${data.videoId})`,
+                url: data.canonicalUrl,
+                subtitle: data.channelTitle || 'YouTube Link',
+                kind: 'youtube-video',
+              },
+            ]
+          : undefined,
+      };
+    } catch {
+      return {
+        replyText: hinglish
+          ? 'Network offline hone ki wajah se is YouTube link ka metadata abhi check nahi ho saka. MP4 export ke liye apna MP3/WAV upload karein ya built-in music chunein.'
+          : 'Could not inspect the YouTube link while offline. For MP4 export, upload an MP3/WAV or use ReelSuno’s built-in tracks.',
+        actionsApplied: [],
+        pendingProposals: [],
+      };
+    }
+  }
+
+  // 3. History & Personal Memory questions
+  const historyRes = answerUserHistoryQuestion(input, ctx, lang);
+  if (historyRes.matched) {
+    return {
+      replyText: historyRes.replyText,
+      actionsApplied: [],
+      pendingProposals: [],
+    };
+  }
+
+  // 4. AI Shayari Writing / Rewriting (strictly gated on real AI provider availability)
+  const asksToWriteShayari =
+    /(likh|likho|write|compose|generate|nayi shayari|new shayari|improve my shayari|rewrite)/.test(
+      low
+    ) && !/template|music|animation|effect/.test(low);
+
+  if (asksToWriteShayari) {
+    if (!ctx.capabilities.aiProviderConfigured) {
+      return {
+        replyText: hinglish
+          ? 'Abhi ReelSuno par koi external AI writer (GPT ya Gemini) configured nahi hai, isliye main nayi AI-generated shayari bana kar fake nahi dikhaunga.\n\nAap yeh kar sakte hain:\n• Shayari Reel Maker mein apni khud ki lines likhein ya preset themes mein se chunein.\n• Agar aap apni shayari paste karenge toh main uska emotion samajhkar best template, music aur kinetic animations set kar dunga.'
+          : 'No external AI writing model (GPT or Gemini) is currently configured on ReelSuno, so I will not simulate AI-generated poetry.\n\nWhat you can do right now:\n• Write or paste your own lines in Shayari Reel Maker (or load a sample theme).\n• Ask me to analyze your Shayari’s mood and apply the best template, animations, and music.',
+        actionsApplied: [],
+        pendingProposals: [],
+      };
+    }
+
+    try {
+      const detected = detectEmotionFromText(input, ctx.project.emotion || 'romantic');
+      const res = await fetch('/api/ai/shayari', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: input,
+          mood: detected.emotion,
+          existingShayari: /improve|rewrite/.test(low) ? ctx.project.shayariText : '',
+        }),
+      });
+      const payload = (await res.json()) as {
+        error?: string;
+        provider?: string;
+        draft?: {
+          title?: string;
+          emotion?: ReelEmotion;
+          lines?: string;
+          caption?: string;
+          hashtags?: string[];
+        };
+      };
+      if (!res.ok || !payload.draft?.lines) {
+        return {
+          replyText: payload.error || 'AI writing provider did not return a valid Shayari draft.',
+          actionsApplied: [],
+          pendingProposals: [],
+        };
+      }
+      const draft: AssistantShayariDraft = {
+        title: payload.draft.title || 'AI Shayari',
+        emotion: payload.draft.emotion || detected.emotion,
+        lines: payload.draft.lines,
+        caption: payload.draft.caption,
+        hashtags: Array.isArray(payload.draft.hashtags) ? payload.draft.hashtags : undefined,
+        providerLabel: payload.provider === 'openai' ? 'OpenAI GPT' : 'Google Gemini',
+      };
+      return {
+        replyText: `${draft.lines}\n\n(${draft.providerLabel})`,
+        actionsApplied: [],
+        pendingProposals: [],
+        shayariDraft: draft,
+      };
+    } catch {
+      return {
+        replyText: hinglish
+          ? 'AI provider se abhi connect nahi ho paaya (offline ya server error).'
+          : 'Could not reach the AI writing provider right now.',
+        actionsApplied: [],
+        pendingProposals: [],
+      };
+    }
+  }
+
+  // 5. Music Discovery & Suggestions (YouTube Data API when configured + Search Links + Built-in Tracks)
+  const asksMusicRecommendation =
+    /(music|gaana|song|youtube|bgm)/.test(low) &&
+    /(suggest|recommend|kaunsa|which|chahiye|best|dhund|search|find|fit|suit|batao)/.test(low) &&
+    !/(kam karo|badhao|volume|mute|neeche)/.test(low);
+
+  if (asksMusicRecommendation) {
+    const detected = detectEmotionFromText(
+      ctx.project.shayariText || input,
+      ctx.project.emotion || 'romantic'
+    );
+    const activeEmotion = ctx.project.emotion || detected.emotion;
+    const preset = EMOTION_PRESETS[activeEmotion] || EMOTION_PRESETS.romantic;
+    const hint = getMusicInstrumentsAndBpmHint(activeEmotion);
+
+    // Matching built-in studio track
+    const matchingStudioTracks = ROYALTY_FREE_LIBRARY.filter(
+      (t) =>
+        t.category.toLowerCase() === preset.musicCategory.toLowerCase() ||
+        t.category.toLowerCase() === activeEmotion.toLowerCase()
+    );
+    const topStudioTrack = matchingStudioTracks[0] || ROYALTY_FREE_LIBRARY[0];
+
+    const links: AssistantMusicLink[] = [];
+    let ytApiNote = '';
+
+    try {
+      const ytRes = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(hint.searchQuery)}`
+      );
+      if (ytRes.ok) {
+        const ytData = (await ytRes.json()) as {
+          configured?: boolean;
+          searchUrl?: string;
+          audioLibraryUrl?: string;
+          items?: Array<{ videoId: string; title: string; channelTitle: string; url: string }>;
+        };
+        if (ytData.configured && ytData.items && ytData.items.length > 0) {
+          for (const item of ytData.items.slice(0, 3)) {
+            links.push({
+              title: item.title,
+              url: item.url,
+              subtitle: `YouTube · ${item.channelTitle}`,
+              kind: 'youtube-video',
+            });
+          }
+        } else if (ytData.searchUrl) {
+          ytApiNote = hinglish
+            ? 'Direct YouTube search link neeche diya hai (MP4 export ke liye Music & Audio tab mein apna licensed MP3 upload karein ya built-in studio track lagayein).'
+            : 'Direct YouTube search link is attached below (for MP4 export, upload an authorized MP3/WAV or apply a built-in ReelSuno track).';
+        }
+        if (ytData.searchUrl) {
+          links.push({
+            title: `Search YouTube: ${activeEmotion} Shayari Instrumental`,
+            url: ytData.searchUrl,
+            subtitle: 'Opens YouTube Search',
+            kind: 'youtube-search',
+          });
+        }
+      }
+    } catch {
+      links.push({
+        title: `Search YouTube: ${activeEmotion} Shayari Instrumental`,
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(hint.searchQuery)}`,
+        subtitle: 'Opens YouTube Search',
+        kind: 'youtube-search',
+      });
+    }
+
+    links.push({
+      title: 'YouTube Audio Library (Licensed MP3s)',
+      url: 'https://www.youtube.com/audiolibrary',
+      subtitle: 'Official creator music library',
+      kind: 'youtube-audio-library',
+    });
+
+    const savedMatch = ctx.savedMusicTracks.find(
+      (t) => t.mood.toLowerCase() === preset.musicCategory.toLowerCase()
+    );
+
+    const text = hinglish
+      ? `Aapki "${preset.label} (${preset.labelHindi})" mood shayari ke liye ${hint.instruments} (${hint.bpmRange}) sabse behtar fit rahega.\n\nStudio Ready Track: "${topStudioTrack.title}" (${topStudioTrack.bpm} BPM)${savedMatch ? ` · Saved Library: "${savedMatch.title}"` : ''}${ytApiNote ? `\n${ytApiNote}` : ''}`
+      : `For your ${preset.label} Shayari, ${hint.instruments} around ${hint.bpmRange} fits best.\n\nBuilt-in Ready Track: "${topStudioTrack.title}" (${topStudioTrack.bpm} BPM)${savedMatch ? ` · From your saved library: "${savedMatch.title}"` : ''}${ytApiNote ? `\n${ytApiNote}` : ''}`;
+
+    return {
+      replyText: text,
+      actionsApplied: [],
+      pendingProposals: [],
+      musicLinks: links,
+      suggestedAction: {
+        id: `sug-music-${Date.now()}`,
+        label: `Use "${topStudioTrack.title}" in Reel`,
+        summary: `${topStudioTrack.category} · ${topStudioTrack.bpm} BPM`,
+        commandText: `apply studio track ${topStudioTrack.id}`,
+      },
+    };
+  }
+
+  // 6. Context-Aware Critique & Recommendations ("Meri shayari ke liye kya achha rahega?")
+  const asksRecommendation =
+    /(kya achha|kaunsa template|kaisa lag|improve|recommend|suggest|kya lagau|kya suit|best for my|review)/.test(
+      low
+    ) && !/apply|lagao|karo|badhao|kam karo|hatao/.test(low);
+
+  if (asksRecommendation) {
+    const shayari = ctx.project.shayariText.trim();
+    if (!shayari) {
+      return {
+        replyText: hinglish
+          ? 'Pehle Shayari Reel Maker mein apni shayari likhein — phir main uska mood padhkar exact template, background, text animation aur music recommend karunga.'
+          : 'Write or paste your Shayari in Shayari Reel Maker first, and I will analyze its emotion to recommend the best template, animation, and music.',
+        actionsApplied: [],
+        pendingProposals: [],
+      };
+    }
+
+    const detected = detectEmotionFromText(shayari, ctx.project.emotion || 'romantic');
+    const emotion = detected.emotion;
+    const preset = EMOTION_PRESETS[emotion] || EMOTION_PRESETS.romantic;
+    const memRec = resolveMemoryAwareDirectorRecommendations({
+      shayariText: shayari,
+      explicitEmotion: emotion,
+      learningEnabled: ctx.preferences.learningEnabled,
+      individualMemory: ctx.individualMemory,
+      globalIntelligence: ctx.globalIntelligence,
+    });
+    const bestTpl = getBuiltInTemplateById(
+      memRec.recommendedTemplateId || 'ai-auto',
+      emotion
+    );
+    const chosenAnim =
+      memRec.recommendedAnimation &&
+      !memRec.avoidEffects.includes(`anim:${memRec.recommendedAnimation}`)
+        ? memRec.recommendedAnimation
+        : preset.animation;
+    const musicHint = getMusicInstrumentsAndBpmHint(emotion);
+
+    const hasVoice = ctx.project.voiceover.source !== 'none';
+    const voiceTip = hasVoice
+      ? hinglish
+        ? `Aapki voice uploaded hai, isliye music ko voice ke neeche (${Math.min(34, ctx.project.music.volume)}%) aur auto-ducking on rakhna best rahega.`
+        : `Since your voiceover is attached, keeping auto-ducking on with soft music (${Math.min(34, ctx.project.music.volume)}%) keeps the poetry crisp.`
+      : '';
+
+    const reply = hinglish
+      ? `Aapki shayari mein "${preset.label} (${preset.labelHindi})" mood jhalakta hai${detected.matchedKeywords.length ? ` (${detected.matchedKeywords.slice(0, 3).join(', ')})` : ''}.\n• Template: "${bestTpl.name}" (${bestTpl.lighting})\n• Animation: ${chosenAnim} aur ${bestTpl.particleType.replace('-', ' ')} particles\n• Music: ${musicHint.instruments} (${musicHint.bpmRange})${voiceTip ? `\n• ${voiceTip}` : ''}`
+      : `Your Shayari has a "${preset.label}" feel${detected.matchedKeywords.length ? ` (keywords: ${detected.matchedKeywords.slice(0, 3).join(', ')})` : ''}.\n• Template: "${bestTpl.name}" (${bestTpl.lighting})\n• Animation & Particles: ${chosenAnim} with ${bestTpl.particleType.replace('-', ' ')}\n• Music: ${musicHint.instruments} (${musicHint.bpmRange})${voiceTip ? `\n• ${voiceTip}` : ''}`;
+
+    const cmdParts = [
+      `apply ${bestTpl.name}`,
+      `${chosenAnim} animation`,
+      hasVoice ? 'music ko voice ke neeche rakho' : '',
+    ].filter(Boolean);
+
+    return {
+      replyText: reply,
+      actionsApplied: [],
+      pendingProposals: [],
+      suggestedAction: {
+        id: `sug-dir-${Date.now()}`,
+        label: `Apply "${bestTpl.name}" & ${chosenAnim}`,
+        summary: `${preset.label} preset`,
+        commandText: cmdParts.join(' and '),
+      },
+    };
+  }
+
+  // 7. Website & Feature Knowledge Questions
+  const webAns = answerWebsiteQuestion({
+    query: input,
+    activeSection: ctx.activeSection,
+    studioPanelMode: ctx.studioPanelMode,
+    project: ctx.project,
+    capabilities: ctx.capabilities,
+    preferHinglish: hinglish,
+  });
+  if (webAns.matched) {
+    return {
+      replyText: webAns.replyText,
+      actionsApplied: [],
+      pendingProposals: [],
+    };
+  }
+
+  // 8. Execute real editor commands
+  return processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
+}

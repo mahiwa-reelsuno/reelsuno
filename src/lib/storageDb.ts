@@ -113,48 +113,81 @@ async function deleteRecord(storeName: string, id: string): Promise<void> {
   });
 }
 
-// ── Projects ──
-export async function saveProjectLocal(project: ReelProject): Promise<void> {
+export function matchesOwnerScope(
+  recordScope: string | undefined,
+  uid: string | null | undefined,
+  kind: string
+): boolean {
+  const expected = scopedKey(uid, kind);
+  if (uid) {
+    return recordScope === expected;
+  }
+  return !recordScope || recordScope === expected;
+}
+
+// ── Projects (UID-scoped) ──
+export async function saveProjectLocal(
+  project: ReelProject,
+  uid?: string | null
+): Promise<void> {
   await putRecord(STORE_PROJECTS, {
     ...project,
+    ownerScope: scopedKey(uid, 'project'),
     updatedAt: new Date().toISOString(),
   });
 }
 
-export async function listProjectsLocal(): Promise<ReelProject[]> {
+export async function listProjectsLocal(uid?: string | null): Promise<ReelProject[]> {
   const items = await getAllRecords<ReelProject>(STORE_PROJECTS);
-  items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return items;
+  return items
+    .filter((item) => matchesOwnerScope(item.ownerScope, uid, 'project'))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export async function deleteProjectLocal(projectId: string): Promise<void> {
   await deleteRecord(STORE_PROJECTS, projectId);
 }
 
-// ── Rendered Downloads ──
-export async function saveRenderedDownload(item: RenderedDownloadItem): Promise<void> {
-  await putRecord(STORE_DOWNLOADS, item);
+// ── Rendered Downloads (UID-scoped) ──
+export async function saveRenderedDownload(
+  item: RenderedDownloadItem,
+  uid?: string | null
+): Promise<void> {
+  await putRecord(STORE_DOWNLOADS, {
+    ...item,
+    ownerScope: item.ownerScope || scopedKey(uid, 'download'),
+  });
 }
 
-export async function listRenderedDownloads(): Promise<RenderedDownloadItem[]> {
+export async function listRenderedDownloads(
+  uid?: string | null
+): Promise<RenderedDownloadItem[]> {
   const items = await getAllRecords<RenderedDownloadItem>(STORE_DOWNLOADS);
-  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return items;
+  return items
+    .filter((item) => matchesOwnerScope(item.ownerScope, uid, 'download'))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function deleteRenderedDownload(downloadId: string): Promise<void> {
   await deleteRecord(STORE_DOWNLOADS, downloadId);
 }
 
-// ── Saved Audio ──
-export async function saveAudioLocal(item: SavedAudioItem): Promise<void> {
-  await putRecord(STORE_AUDIO, item);
+// ── Saved Audio (UID-scoped) ──
+export async function saveAudioLocal(
+  item: SavedAudioItem,
+  uid?: string | null
+): Promise<void> {
+  await putRecord(STORE_AUDIO, {
+    ...item,
+    ownerScope: scopedKey(uid, 'audio'),
+  });
 }
 
-export async function listSavedAudioLocal(): Promise<SavedAudioItem[]> {
+export async function listSavedAudioLocal(uid?: string | null): Promise<SavedAudioItem[]> {
   const items = await getAllRecords<SavedAudioItem>(STORE_AUDIO);
-  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return items;
+  return items
+    .filter((item) => matchesOwnerScope(item.ownerScope, uid, 'audio'))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function deleteSavedAudioLocal(audioId: string): Promise<void> {
@@ -177,10 +210,9 @@ export async function saveMusicTrackLocal(
 export async function listSavedMusicTracksLocal(
   uid?: string | null
 ): Promise<SavedMusicTrackItem[]> {
-  const scope = scopedKey(uid, 'music');
   const all = await getAllRecords<SavedMusicTrackItem>(STORE_SAVED_MUSIC);
   return all
-    .filter((m) => !m.ownerScope || m.ownerScope === scope)
+    .filter((m) => matchesOwnerScope(m.ownerScope, uid, 'music'))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -214,15 +246,24 @@ export async function markMusicTrackUsedLocal(
   return updated;
 }
 
-// ── Favourite Shayari ──
-export async function saveFavoriteShayariLocal(item: FavoriteShayariItem): Promise<void> {
-  await putRecord(STORE_FAVORITES, item);
+// ── Favourite Shayari (UID-scoped) ──
+export async function saveFavoriteShayariLocal(
+  item: FavoriteShayariItem,
+  uid?: string | null
+): Promise<void> {
+  await putRecord(STORE_FAVORITES, {
+    ...item,
+    ownerScope: scopedKey(uid, 'favorite'),
+  });
 }
 
-export async function listFavoriteShayariLocal(): Promise<FavoriteShayariItem[]> {
+export async function listFavoriteShayariLocal(
+  uid?: string | null
+): Promise<FavoriteShayariItem[]> {
   const items = await getAllRecords<FavoriteShayariItem>(STORE_FAVORITES);
-  items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return items;
+  return items
+    .filter((item) => matchesOwnerScope(item.ownerScope, uid, 'favorite'))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export async function deleteFavoriteShayariLocal(favId: string): Promise<void> {
