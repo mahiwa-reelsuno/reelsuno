@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   ExternalLink,
   FileText,
@@ -50,6 +51,7 @@ import {
 } from '../../lib/audioAnalyzer';
 import { buildRuleBasedScenePlan, scenePlanToSubtitleCues } from '../../lib/creativeDirector';
 import { buildKineticTypographyPlan } from '../../lib/kineticDirector';
+import { useViewport } from '../../hooks/useViewport';
 
 interface CreativeAssistantSectionProps {
   project: ReelProject;
@@ -162,6 +164,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   onCreateReelFromShayari,
   onCapabilitiesDetected,
 }) => {
+  const { isMobile, keyboardOpen, visualHeight } = useViewport();
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
@@ -593,16 +596,42 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
     }
   };
 
+  useEffect(() => {
+    scrollToBottom();
+  }, [keyboardOpen, messages.length]);
+
+  const mobileHeightStyle: React.CSSProperties | undefined = isMobile
+    ? {
+        height: keyboardOpen
+          ? `${Math.max(320, visualHeight - 64)}px`
+          : 'calc(100dvh - 8.75rem)',
+      }
+    : undefined;
+
   return (
-    <div className="relative flex flex-col h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-7.5rem)] min-h-[520px] rounded-2xl bg-[#0c0c0f] border border-white/10 overflow-hidden">
+    <div
+      style={mobileHeightStyle}
+      className="relative flex flex-col lg:h-[calc(100vh-7.5rem)] min-h-[380px] rounded-2xl bg-[#0c0c0f] border border-white/10 overflow-hidden"
+    >
       {/* Clean Chat Header */}
-      <div className="shrink-0 px-4 py-3 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {onNavigateSection && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('maker')}
+              aria-label="Back to Reel Maker"
+              className="lg:hidden min-h-[40px] px-2.5 inline-flex items-center gap-1 rounded-xl border border-white/12 bg-[#1a1a20] text-xs font-medium text-zinc-200 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
+              <span>Maker</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowHistoryDrawer((v) => !v)}
             aria-label="Conversation history"
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
+            className={`min-h-[40px] inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-colors shrink-0 ${
               showHistoryDrawer
                 ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
                 : 'border-white/12 bg-[#1a1a20] text-zinc-300 hover:text-white'
@@ -611,7 +640,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             <History className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Chats</span>
           </button>
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-zinc-950 flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4" />
             </span>
@@ -620,7 +649,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                 ReelSuno AI
               </h2>
               <p className="text-[11px] text-amber-300/80 leading-tight truncate">
-                Your Creative Companion
+                {project.title || 'Active Reel'} · {project.emotion}
               </p>
             </div>
           </div>
@@ -632,7 +661,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
             onCreateNewChat();
             setShowHistoryDrawer(false);
           }}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 hover:brightness-105 text-zinc-950 font-semibold text-xs cursor-pointer shrink-0"
+          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 hover:brightness-105 text-zinc-950 font-semibold text-xs cursor-pointer shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>New Chat</span>

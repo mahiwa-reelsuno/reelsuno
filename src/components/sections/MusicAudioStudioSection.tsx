@@ -9,11 +9,13 @@ import {
   Music,
   Pause,
   Play,
+  Search,
   Sparkles,
   Trash2,
   Upload,
   Volume2,
   Wand2,
+  X,
 } from 'lucide-react';
 import type {
   AudioAnalysisResult,
@@ -70,6 +72,7 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
   const [playingLibraryId, setPlayingLibraryId] = useState<string | null>(null);
   const [loadingLibraryId, setLoadingLibraryId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<'All' | MusicCategory>('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
 
   // Private Library Save metadata form (filled after upload)
@@ -307,19 +310,33 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
     }
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   const filteredLibrary = useMemo(() => {
-    return ROYALTY_FREE_LIBRARY.filter((t) =>
-      selectedCategory === 'All' ? true : t.category === selectedCategory
-    );
-  }, [selectedCategory]);
+    return ROYALTY_FREE_LIBRARY.filter((t) => {
+      if (selectedCategory !== 'All' && t.category !== selectedCategory) return false;
+      if (!normalizedQuery) return true;
+      return (
+        t.title.toLowerCase().includes(normalizedQuery) ||
+        t.titleHindi.toLowerCase().includes(normalizedQuery) ||
+        t.category.toLowerCase().includes(normalizedQuery) ||
+        t.description.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [selectedCategory, normalizedQuery]);
 
   const filteredSaved = useMemo(() => {
     return savedMusicTracks.filter((t) => {
       if (favoritesOnly && !t.isFavorite) return false;
       if (selectedCategory !== 'All' && t.mood !== selectedCategory) return false;
-      return true;
+      if (!normalizedQuery) return true;
+      return (
+        t.title.toLowerCase().includes(normalizedQuery) ||
+        t.mood.toLowerCase().includes(normalizedQuery) ||
+        t.sourceLabel.toLowerCase().includes(normalizedQuery)
+      );
     });
-  }, [savedMusicTracks, favoritesOnly, selectedCategory]);
+  }, [savedMusicTracks, favoritesOnly, selectedCategory, normalizedQuery]);
 
   const recentlyUsed = useMemo(() => {
     return [...savedMusicTracks]
@@ -782,12 +799,37 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
           </button>
         </div>
 
-        {/* Category Filter Tabs */}
-        <div className="flex flex-wrap gap-1.5">
+        {/* Search & Filter Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search music by title, mood, or Hindi keyword..."
+              aria-label="Search music library"
+              className="w-full min-h-[44px] pl-9 pr-9 rounded-xl bg-[#0c0c0f] border border-white/12 text-xs sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear music search"
+                className="min-h-[36px] min-w-[36px] absolute right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Category Filter Tabs (Horizontal scroll on mobile, wrap on desktop) */}
+        <div className="flex overflow-x-auto no-scrollbar lg:flex-wrap gap-1.5 pb-1">
           <button
             type="button"
             onClick={() => setSelectedCategory('All')}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               selectedCategory === 'All'
                 ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                 : 'border-white/10 bg-[#0c0c0f] text-zinc-400 hover:text-white'
@@ -800,7 +842,7 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
               key={c.category}
               type="button"
               onClick={() => setSelectedCategory(c.category)}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedCategory === c.category
                   ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                   : 'border-white/10 bg-[#0c0c0f] text-zinc-400 hover:text-white'
@@ -898,65 +940,81 @@ export const MusicAudioStudioSection: React.FC<MusicAudioStudioSectionProps> = (
           <p className="text-xs font-semibold text-zinc-200">
             Built-in Royalty-Free Studio Library ({filteredLibrary.length})
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {filteredLibrary.map((track) => {
-              const selected =
-                project.music.source === 'library' && project.music.trackId === track.id;
-              const isPreviewing = playingLibraryId === track.id;
-              const isLoading = loadingLibraryId === track.id;
-              return (
-                <div
-                  key={track.id}
-                  className={`rounded-xl p-3 border flex flex-col justify-between gap-2.5 ${
-                    selected
-                      ? 'border-amber-400 bg-amber-500/12'
-                      : 'border-white/10 bg-[#0c0c0f] hover:border-amber-400/35'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-white truncate">{track.titleHindi}</p>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-amber-300 shrink-0">
-                        {track.category}
-                      </span>
+          {filteredLibrary.length === 0 ? (
+            <div className="rounded-xl border border-white/10 bg-[#0c0c0f] p-4 text-xs text-zinc-400 flex flex-wrap items-center justify-between gap-2">
+              <span>No tracks match &ldquo;{searchQuery.trim() || selectedCategory}&rdquo;.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('All');
+                }}
+                className="min-h-[36px] px-3 rounded-lg border border-amber-400/35 text-amber-300 font-medium cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {filteredLibrary.map((track) => {
+                const selected =
+                  project.music.source === 'library' && project.music.trackId === track.id;
+                const isPreviewing = playingLibraryId === track.id;
+                const isLoading = loadingLibraryId === track.id;
+                return (
+                  <div
+                    key={track.id}
+                    className={`rounded-xl p-3 border flex flex-col justify-between gap-2.5 ${
+                      selected
+                        ? 'border-amber-400 bg-amber-500/12'
+                        : 'border-white/10 bg-[#0c0c0f] hover:border-amber-400/35'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-white truncate">{track.titleHindi}</p>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 text-amber-300 shrink-0">
+                          {track.category}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-300 truncate mt-0.5">
+                        {track.title} · {track.bpm} BPM · {track.durationSec}s
+                      </p>
+                      <p className="text-[10px] text-zinc-500 line-clamp-2 mt-1">
+                        {track.description}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-zinc-300 truncate mt-0.5">
-                      {track.title} · {track.bpm} BPM · {track.durationSec}s
-                    </p>
-                    <p className="text-[10px] text-zinc-500 line-clamp-2 mt-1">
-                      {track.description}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => handleToggleLibraryPreview(track)}
+                        className="min-h-[40px] px-3 rounded-lg border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-[11px] text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {isPreviewing ? (
+                          <Pause className="w-3 h-3 text-amber-400" />
+                        ) : (
+                          <Play className="w-3 h-3 text-amber-400" />
+                        )}
+                        <span>{isLoading ? '...' : isPreviewing ? 'Stop' : 'Preview'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectLibraryTrack(track)}
+                        className={`flex-1 min-h-[40px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          selected
+                            ? 'bg-amber-400 text-zinc-950'
+                            : 'bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        {selected ? 'Selected' : 'Use in Reel'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isLoading}
-                      onClick={() => handleToggleLibraryPreview(track)}
-                      className="min-h-[32px] px-2.5 rounded-lg border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-[11px] text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {isPreviewing ? (
-                        <Pause className="w-3 h-3 text-amber-400" />
-                      ) : (
-                        <Play className="w-3 h-3 text-amber-400" />
-                      )}
-                      <span>{isLoading ? '...' : isPreviewing ? 'Stop' : 'Preview'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectLibraryTrack(track)}
-                      className={`flex-1 min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                        selected
-                          ? 'bg-amber-400 text-zinc-950'
-                          : 'bg-amber-500/15 border border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
-                      }`}
-                    >
-                      {selected ? 'Selected' : 'Use in Reel'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>

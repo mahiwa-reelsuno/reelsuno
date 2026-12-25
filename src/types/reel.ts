@@ -1,4 +1,5 @@
 export type DashboardSection =
+  | 'home'
   | 'assistant'
   | 'maker'
   | 'kinetic'

@@ -1,11 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   ExternalLink,
   FileText,
   Loader2,
-  Maximize2,
-  Minimize2,
   Music,
   PanelRightClose,
   RotateCcw,
@@ -39,6 +38,7 @@ import {
   executeAndVerifyProjectUpdate,
   processCompanionMessage,
 } from '../lib/assistantEngine';
+import { useViewport } from '../hooks/useViewport';
 
 export const MIN_COMPANION_PANEL_WIDTH = 300;
 export const MAX_COMPANION_PANEL_WIDTH = 520;
@@ -72,6 +72,7 @@ interface FloatingAiAssistantBotProps {
   onHistoryChange: (messages: AssistantChatMessage[]) => void;
   onCreateReelFromShayari?: (draft: AssistantShayariDraft) => Promise<ReelProject | null | void> | ReelProject | null | void;
   onCapabilitiesDetected?: (capabilities: ServerCapabilityStatus) => void;
+  onNavigateMaker?: () => void;
   onRecordLearningEvent?: (params: {
     project: ReelProject;
     eventType: LearningEventType;
@@ -107,11 +108,12 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   onHistoryChange,
   onCreateReelFromShayari,
   onCapabilitiesDetected,
+  onNavigateMaker,
   onRecordLearningEvent,
 }) => {
+  const { keyboardOpen, visualHeight } = useViewport();
   const [chatInput, setChatInput] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [mobileFullscreen, setMobileFullscreen] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [appliedSuggestionIds, setAppliedSuggestionIds] = useState<Record<string, boolean>>({});
   const [appliedDraftIds, setAppliedDraftIds] = useState<Record<string, boolean>>({});
@@ -125,9 +127,9 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
     if (!isOpen) return;
     const timer = window.setTimeout(() => {
       endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }, 40);
+    }, 45);
     return () => window.clearTimeout(timer);
-  }, [isOpen, history.length, isSending]);
+  }, [isOpen, history.length, isSending, keyboardOpen]);
 
   useEffect(() => {
     if (!isResizing) return;
@@ -356,7 +358,7 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
 
   if (!isOpen) {
     return (
-      <div className="fixed bottom-20 lg:bottom-5 right-4 z-40">
+      <div className="hidden lg:block fixed bottom-5 right-4 z-40">
         <button
           type="button"
           onClick={() => onOpenChange(true)}
@@ -681,68 +683,53 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
         {chatBody}
       </aside>
 
-      {/* Mobile: Clean Bottom-Sheet / Full-Screen Drawer */}
+      {/* Mobile: Native Full-Screen Keyboard-Aware AI Chat */}
       <div
-        className="lg:hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex flex-col justify-end"
-        onClick={() => onOpenChange(false)}
+        role="dialog"
+        aria-modal="true"
+        aria-label="ReelSuno AI Companion"
+        style={{ height: keyboardOpen ? `${visualHeight}px` : '100dvh' }}
+        className="lg:hidden fixed inset-x-0 top-0 z-50 bg-[#0c0c0f] flex flex-col overflow-hidden"
       >
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="ReelSuno AI Companion"
-          onClick={(e) => e.stopPropagation()}
-          className={`w-full bg-[#0c0c0f] border-t border-white/12 flex flex-col overflow-hidden transition-all duration-200 ${
-            mobileFullscreen ? 'h-[100dvh] rounded-none' : 'h-[85dvh] rounded-t-3xl'
-          }`}
-        >
-          {/* Sheet Drag Indicator */}
-          {!mobileFullscreen && (
-            <div className="shrink-0 pt-2 pb-1 flex justify-center bg-[#141418]">
-              <span className="w-10 h-1 rounded-full bg-white/20" />
-            </div>
-          )}
+        <div className="shrink-0 px-3 py-2.5 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenChange(false);
+                onNavigateMaker?.();
+              }}
+              aria-label="Back to Reel Maker"
+              className="min-h-[44px] px-2.5 inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a20] text-xs font-medium text-zinc-200 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 text-amber-400" />
+              <span>Maker</span>
+            </button>
 
-          <div className="shrink-0 px-4 py-2.5 border-b border-white/10 bg-[#141418] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-zinc-950 flex items-center justify-center shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-white leading-tight truncate">
-                  ReelSuno AI
-                </h2>
-                <p className="text-[11px] text-amber-300/80 leading-tight truncate">
-                  Your Creative Companion
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setMobileFullscreen((v) => !v)}
-                aria-label={mobileFullscreen ? 'Exit full screen' : 'Expand to full screen'}
-                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-              >
-                {mobileFullscreen ? (
-                  <Minimize2 className="w-4 h-4" />
-                ) : (
-                  <Maximize2 className="w-4 h-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenChange(false)}
-                aria-label="Close ReelSuno AI"
-                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-zinc-950 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-white leading-tight truncate">
+                ReelSuno AI
+              </h2>
+              <p className="text-[11px] text-amber-300/80 leading-tight truncate">
+                {project.title || 'Active Reel'} · {project.emotion}
+              </p>
             </div>
           </div>
 
-          {chatBody}
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Close ReelSuno AI"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
+
+        {chatBody}
       </div>
     </>
   );

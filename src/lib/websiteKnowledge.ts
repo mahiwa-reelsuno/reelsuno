@@ -23,6 +23,18 @@ export interface WebsiteSectionDoc {
 
 export const WEBSITE_SECTIONS: WebsiteSectionDoc[] = [
   {
+    id: 'home',
+    label: 'Studio Home',
+    hindi: 'स्टूडियो होम',
+    purpose: 'Mobile-first studio overview with active reel resume, quick New Shayari Reel / Ask AI shortcuts, studio tools, and recent projects.',
+    keyControls: [
+      'Continue editing active reel',
+      'New Shayari Reel & Ask ReelSuno AI buttons',
+      'Horizontal studio tools & recent saved reels',
+    ],
+    aliases: ['home', 'start', 'overview', 'dashboard', 'hub'],
+  },
+  {
     id: 'maker',
     label: 'Shayari Reel Maker',
     hindi: 'शायरी रील मेकर',

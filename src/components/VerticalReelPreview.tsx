@@ -276,7 +276,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
       </div>
 
       {/* Responsive 9:16 Vertical Viewport */}
-      <div className="relative mx-auto w-full max-w-[260px] sm:max-w-[280px] xl:max-w-[290px] 2xl:max-w-[330px] aspect-[9/16] rounded-xl overflow-hidden bg-[#09090b] border border-white/12">
+      <div className="relative mx-auto w-full max-w-[215px] min-[360px]:max-w-[250px] sm:max-w-[280px] xl:max-w-[295px] 2xl:max-w-[330px] aspect-[9/16] rounded-xl overflow-hidden bg-[#09090b] border border-white/12">
         <canvas
           ref={canvasRef}
           width={540}

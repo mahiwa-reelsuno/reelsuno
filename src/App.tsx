@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brain,
   Film,
   FolderOpen,
+  Home,
   Layers,
+  Loader2,
   Menu,
   Mic,
   Music,
@@ -139,24 +141,66 @@ import {
   MAX_COMPANION_PANEL_WIDTH,
   MIN_COMPANION_PANEL_WIDTH,
 } from './components/FloatingAiAssistantBot';
+import { AdaptiveSheet } from './components/AdaptiveSheet';
+import { useViewport } from './hooks/useViewport';
 import { ShayariVisualMakerSection } from './components/sections/ShayariVisualMakerSection';
 import { CreativeAssistantSection } from './components/sections/CreativeAssistantSection';
 import { MusicAudioStudioSection } from './components/sections/MusicAudioStudioSection';
-import { VoiceUploadStudioSection } from './components/sections/VoiceUploadStudioSection';
-import { EffectsLibrarySection } from './components/sections/EffectsLibrarySection';
-import { KineticDirectorSection } from './components/sections/KineticDirectorSection';
-import {
-  LearningPreferencesSection,
-  type SyncBadgeState,
-} from './components/sections/LearningPreferencesSection';
-import { OwnerLearningDashboardSection } from './components/sections/OwnerLearningDashboardSection';
-import { AccountSettingsSection } from './components/sections/AccountSettingsSection';
-import { MyProjectsSection } from './components/sections/MyProjectsSection';
-import { MyDownloadsSection } from './components/sections/MyDownloadsSection';
-import { MyAudioSection } from './components/sections/MyAudioSection';
-import { FavoriteShayariSection } from './components/sections/FavoriteShayariSection';
-import { Step7VideoEditor } from './components/steps/Step7VideoEditor';
-import { Step8ExportDownload } from './components/steps/Step8ExportDownload';
+import type { SyncBadgeState } from './components/sections/LearningPreferencesSection';
+
+const MobileHomeHub = lazy(() =>
+  import('./components/sections/MobileHomeHub').then((m) => ({ default: m.MobileHomeHub }))
+);
+const VoiceUploadStudioSection = lazy(() =>
+  import('./components/sections/VoiceUploadStudioSection').then((m) => ({
+    default: m.VoiceUploadStudioSection,
+  }))
+);
+const EffectsLibrarySection = lazy(() =>
+  import('./components/sections/EffectsLibrarySection').then((m) => ({
+    default: m.EffectsLibrarySection,
+  }))
+);
+const KineticDirectorSection = lazy(() =>
+  import('./components/sections/KineticDirectorSection').then((m) => ({
+    default: m.KineticDirectorSection,
+  }))
+);
+const LearningPreferencesSection = lazy(() =>
+  import('./components/sections/LearningPreferencesSection').then((m) => ({
+    default: m.LearningPreferencesSection,
+  }))
+);
+const OwnerLearningDashboardSection = lazy(() =>
+  import('./components/sections/OwnerLearningDashboardSection').then((m) => ({
+    default: m.OwnerLearningDashboardSection,
+  }))
+);
+const AccountSettingsSection = lazy(() =>
+  import('./components/sections/AccountSettingsSection').then((m) => ({
+    default: m.AccountSettingsSection,
+  }))
+);
+const MyProjectsSection = lazy(() =>
+  import('./components/sections/MyProjectsSection').then((m) => ({ default: m.MyProjectsSection }))
+);
+const MyDownloadsSection = lazy(() =>
+  import('./components/sections/MyDownloadsSection').then((m) => ({ default: m.MyDownloadsSection }))
+);
+const MyAudioSection = lazy(() =>
+  import('./components/sections/MyAudioSection').then((m) => ({ default: m.MyAudioSection }))
+);
+const FavoriteShayariSection = lazy(() =>
+  import('./components/sections/FavoriteShayariSection').then((m) => ({
+    default: m.FavoriteShayariSection,
+  }))
+);
+const Step7VideoEditor = lazy(() =>
+  import('./components/steps/Step7VideoEditor').then((m) => ({ default: m.Step7VideoEditor }))
+);
+const Step8ExportDownload = lazy(() =>
+  import('./components/steps/Step8ExportDownload').then((m) => ({ default: m.Step8ExportDownload }))
+);
 
 type StudioPanelMode = 'default' | 'timeline' | 'export';
 
@@ -166,6 +210,7 @@ const NAV_ITEMS: Array<{
   hindi: string;
   icon: React.FC<{ className?: string }>;
 }> = [
+  { id: 'home', label: 'Studio Home', hindi: 'स्टूडियो होम', icon: Home },
   { id: 'maker', label: 'Shayari Reel Maker', hindi: 'शायरी रील मेकर', icon: Film },
   { id: 'kinetic', label: 'Kinetic AI Director', hindi: 'काइनेटिक डायरेक्टर', icon: Wand2 },
   { id: 'music', label: 'Music & Audio', hindi: 'म्यूज़िक स्टूडियो', icon: Music },
@@ -190,9 +235,13 @@ function createEmptyConversation(uid?: string | null): AssistantConversation {
 }
 
 export default function App() {
-  const [activeSection, setActiveSection] = useState<DashboardSection>('maker');
+  const { isMobile, keyboardOpen } = useViewport();
+  const [activeSection, setActiveSection] = useState<DashboardSection>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 1024 ? 'home' : 'maker'
+  );
   const [projectsSubTab, setProjectsSubTab] = useState<'projects' | 'downloads' | 'audio' | 'favorites'>('projects');
   const [studioPanelMode, setStudioPanelMode] = useState<StudioPanelMode>('default');
+  const [timelineDockOpen, setTimelineDockOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [assistantPanelOpen, setAssistantPanelOpen] = useState(false);
   const [assistantPanelWidth, setAssistantPanelWidth] = useState<number>(() => {
@@ -1373,12 +1422,24 @@ export default function App() {
   );
 
   const showPreview =
-    ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
-    studioPanelMode !== 'default';
+    ['maker', 'kinetic', 'music', 'voice', 'library'].includes(activeSection) ||
+    studioPanelMode === 'export';
   const isDockedCompanionVisible =
     assistantPanelOpen && !(activeSection === 'assistant' && studioPanelMode === 'default');
+  const hideMobileBottomNav =
+    keyboardOpen ||
+    assistantPanelOpen ||
+    activeSection === 'assistant' ||
+    studioPanelMode === 'export';
 
   const currentNavMeta = visibleNavItems.find((n) => n.id === activeSection) || visibleNavItems[0];
+
+  const sectionFallback = (
+    <div className="rounded-2xl bg-[#141418] border border-white/10 p-6 flex items-center justify-center gap-2 text-xs text-zinc-400">
+      <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+      <span>Loading studio module...</span>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-[#0c0c0f] text-zinc-100 flex flex-col lg:flex-row overflow-x-clip">
@@ -1446,19 +1507,21 @@ export default function App() {
       </aside>
 
       {/* Mobile Compact Header */}
-      <header className="lg:hidden sticky top-0 z-30 h-13 bg-[#111115]/95 backdrop-blur border-b border-white/10 px-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="lg:hidden sticky top-0 z-30 h-13 bg-[#111115]/95 backdrop-blur border-b border-white/10 px-2.5 sm:px-3.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Toggle navigation menu"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-zinc-200"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-zinc-200 shrink-0"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
           <div className="min-w-0">
-            <div className="text-sm font-bold text-white leading-tight truncate">ReelSuno</div>
-            <div className="text-[10px] text-amber-300/90 truncate">{currentNavMeta.hindi}</div>
+            <div className="text-sm font-bold text-white leading-tight truncate">
+              {activeSection === 'maker' ? project.title || 'ReelSuno' : 'ReelSuno'}
+            </div>
+            <div className="text-[10px] text-amber-300/90 truncate">{currentNavMeta.label}</div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1466,16 +1529,16 @@ export default function App() {
             type="button"
             onClick={handleSaveCurrentProject}
             aria-label="Save project"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-200"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-200"
           >
             <Save className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => setStudioPanelMode('export')}
-            className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-xs font-bold text-zinc-950"
+            className="min-h-[40px] px-3 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-xs font-bold text-zinc-950 whitespace-nowrap"
           >
-            Download
+            Export
           </button>
         </div>
       </header>
@@ -1494,7 +1557,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="p-2 text-zinc-400"
+                aria-label="Close navigation menu"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-zinc-400"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1543,11 +1607,10 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() =>
-                setStudioPanelMode((m) => (m === 'timeline' ? 'default' : 'timeline'))
-              }
+              onClick={() => setTimelineDockOpen((v) => !v)}
+              aria-expanded={timelineDockOpen}
               className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium whitespace-nowrap cursor-pointer ${
-                studioPanelMode === 'timeline'
+                timelineDockOpen
                   ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                   : 'border-white/12 bg-[#16161b] text-zinc-200 hover:border-amber-400/40'
               }`}
@@ -1589,329 +1652,380 @@ export default function App() {
           </div>
         </div>
 
-        <main className="flex-1 p-4 pb-24 sm:p-5 sm:pb-24 lg:p-5 lg:pb-8 min-w-0">
+        <main
+          className={`flex-1 p-3 sm:p-5 lg:p-5 lg:pb-8 min-w-0 ${
+            hideMobileBottomNav ? 'pb-4' : 'pb-24'
+          }`}
+        >
           <div
-            className={`grid gap-5 min-w-0 ${
+            className={`grid gap-4 sm:gap-5 min-w-0 ${
               showPreview
                 ? isDockedCompanionVisible
-                  ? 'grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_310px]'
-                  : 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_350px]'
+                  ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_285px] 2xl:grid-cols-[minmax(0,1fr)_315px]'
+                  : 'grid-cols-1 lg:grid-cols-[minmax(0,1fr)_265px] xl:grid-cols-[minmax(0,1fr)_315px] 2xl:grid-cols-[minmax(0,1fr)_350px]'
                 : 'grid-cols-1'
             }`}
           >
             {/* Primary Section Column */}
             <div className="min-w-0 space-y-5">
-              {studioPanelMode === 'export' ? (
-                <Step8ExportDownload
-                  project={project}
-                  lowEndOptimization={studioPrefs.lowEndOptimization}
-                  showHindiTips={studioPrefs.showHindiTips}
-                  ownerUid={firebaseUser?.uid ?? null}
-                  onChange={updateProject}
-                  onPrevStep={() => setStudioPanelMode('default')}
-                  onDownloadSaved={(item) => setDownloads((prev) => [item, ...prev])}
-                  onExportDownloaded={() =>
-                    handleRecordLearningEvent({
-                      project,
-                      eventType: 'downloaded',
-                      source: 'mp4-export',
-                    })
-                  }
-                />
-              ) : studioPanelMode === 'timeline' ? (
-                <Step7VideoEditor
-                  project={project}
-                  showHindiTips={studioPrefs.showHindiTips}
-                  currentTime={currentTime}
-                  isPlaying={isPlaying}
-                  onTimeChange={setCurrentTime}
-                  onPlayingChange={setIsPlaying}
-                  onChange={updateProject}
-                  onPrevStep={() => setStudioPanelMode('default')}
-                  onProceedToRender={() => setStudioPanelMode('export')}
-                />
-              ) : activeSection === 'maker' ? (
-                <ShayariVisualMakerSection
-                  project={project}
-                  onUpdateProject={updateProject}
-                  preferences={creativePrefs}
-                  individualMemory={individualMemory}
-                  globalIntelligence={globalIntelligence}
-                  onRecordLearningEvent={handleRecordLearningEvent}
-                  onJumpToExport={() => setStudioPanelMode('export')}
-                  onOpenMusic={() => handleNavigate('music')}
-                  onOpenVoice={() => handleNavigate('voice')}
-                  onOpenKinetic={() => handleNavigate('kinetic')}
-                  onOpenLibrary={() => handleNavigate('library')}
-                  onStartPreview={handleStartPreview}
-                  onAutoSyncReel={handleRunCombinedSync}
-                />
-              ) : activeSection === 'assistant' ? (
-                <CreativeAssistantSection
-                  project={project}
-                  onUpdateProject={updateProject}
-                  onApplyVerifiedUpdate={applyVerifiedProjectUpdate}
-                  preferences={creativePrefs}
-                  individualMemory={individualMemory}
-                  globalIntelligence={globalIntelligence}
-                  projects={projects}
-                  downloads={downloads}
-                  savedAudio={savedAudio}
-                  savedMusicTracks={savedMusicTracks}
-                  favorites={favorites}
-                  feedbackList={feedbackList}
-                  activeSection={activeSection}
-                  studioPanelMode={studioPanelMode}
-                  currentTime={currentTime}
-                  uid={firebaseUser?.uid ?? null}
-                  capabilities={capabilities}
-                  onApproveProposal={handleApproveProposal}
-                  onRecordLearningEvent={handleRecordLearningEvent}
-                  conversations={conversations}
-                  activeConversationId={resolvedActiveConv?.id || activeConversationId}
-                  onSelectConversation={setActiveConversationId}
-                  onCreateNewChat={handleCreateNewChat}
-                  onDeleteConversation={handleDeleteConversation}
-                  onUpdateActiveMessages={handleUpdateActiveMessages}
-                  onNavigateSection={handleNavigate}
-                  onCreateReelFromShayari={handleCreateReelFromShayariDraft}
-                  onCapabilitiesDetected={setCapabilities}
-                />
-              ) : activeSection === 'music' ? (
-                <MusicAudioStudioSection
-                  project={project}
-                  savedMusicTracks={savedMusicTracks}
-                  onUpdateProject={updateProject}
-                  onSaveMusicTrack={handleSaveMusicTrack}
-                  onDeleteMusicTrack={handleDeleteMusicTrack}
-                  onToggleFavoriteMusic={handleToggleFavoriteMusic}
-                  onUseSavedMusicTrack={handleUseSavedMusicTrack}
-                  onAutoSyncBeats={handleRunCombinedSync}
-                  onOpenMaker={() => handleNavigate('maker')}
-                />
-              ) : activeSection === 'voice' ? (
-                <VoiceUploadStudioSection
-                  project={project}
-                  onUpdateProject={updateProject}
-                  onSaveAudioItem={handleSaveAudioItem}
-                  onAutoSyncAll={handleRunCombinedSync}
-                  onOpenMaker={() => handleNavigate('maker')}
-                  onOpenMusic={() => handleNavigate('music')}
-                />
-              ) : activeSection === 'library' ? (
-                <EffectsLibrarySection
-                  project={project}
-                  imageSearchConfigured={capabilities.imageSearchConfigured}
-                  onUpdateProject={updateProject}
-                  onOpenMaker={() => handleNavigate('maker')}
-                />
-              ) : activeSection === 'kinetic' ? (
-                <KineticDirectorSection
-                  project={project}
-                  currentTime={currentTime}
-                  isPlaying={isPlaying}
-                  onTimeChange={setCurrentTime}
-                  onPlayingChange={setIsPlaying}
-                  onUpdateProject={updateProject}
-                  onOpenMusic={() => handleNavigate('music')}
-                  onOpenVoice={() => handleNavigate('voice')}
-                  onJumpToExport={() => setStudioPanelMode('export')}
-                />
-              ) : activeSection === 'learning' ? (
-                <LearningPreferencesSection
-                  preferences={creativePrefs}
-                  individualMemory={individualMemory}
-                  feedbackList={feedbackList}
-                  isSignedIn={Boolean(firebaseUser)}
-                  syncState={prefsSyncState}
-                  onUpdatePreferences={handleUpdateCreativePrefs}
-                  onDeleteEntry={handleDeletePrefEntry}
-                  onResetMemory={handleResetCreativeMemory}
-                  onDeleteFeedback={handleDeleteFeedback}
-                  onSyncCloud={handleSyncCreativePrefsCloud}
-                />
-              ) : activeSection === 'owner-dashboard' ? (
-                <OwnerLearningDashboardSection
-                  ownerEmail={firebaseUser?.email || null}
-                  emailVerified={Boolean(firebaseUser?.emailVerified)}
-                  globalIntelligence={globalIntelligence}
-                  preferences={creativePrefs}
-                  feedbackList={feedbackList}
-                  syncState={prefsSyncState}
-                  lastSyncedAt={prefsLastSyncedAt}
-                  syncDiagnostics={prefsSyncDiagnostics}
-                  onRefreshFromCloud={handleRefreshGlobalCloud}
-                  onPublishOwnerSnapshot={handlePublishOwnerSnapshot}
-                  onImportPreferences={handleImportCreativePreferences}
-                  onSyncCloud={handleSyncCreativePrefsCloud}
-                />
-              ) : activeSection === 'account' ? (
-                <AccountSettingsSection
-                  firebaseUser={firebaseUser}
-                  userProfile={userProfile}
-                  preferences={studioPrefs}
-                  capabilities={capabilities}
-                  onUpdatePreferences={handleUpdateStudioPrefs}
-                />
-              ) : (
-                <div className="space-y-5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
-                    {(
-                      [
-                        { id: 'projects', label: `Saved Projects (${projects.length})` },
-                        { id: 'downloads', label: `Rendered Videos (${downloads.length})` },
-                        { id: 'audio', label: `My Audio (${savedAudio.length})` },
-                        { id: 'favorites', label: `Favourite Shayari (${favorites.length})` },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setProjectsSubTab(tab.id)}
-                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
-                          projectsSubTab === tab.id
-                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                            : 'bg-[#141418] border-white/10 text-zinc-400 hover:text-white'
-                        }`}
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>{tab.label}</span>
-                      </button>
-                    ))}
+              <Suspense fallback={sectionFallback}>
+                {studioPanelMode === 'export' ? (
+                  <Step8ExportDownload
+                    project={project}
+                    lowEndOptimization={studioPrefs.lowEndOptimization}
+                    showHindiTips={studioPrefs.showHindiTips}
+                    ownerUid={firebaseUser?.uid ?? null}
+                    onChange={updateProject}
+                    onPrevStep={() => setStudioPanelMode('default')}
+                    onDownloadSaved={(item) => setDownloads((prev) => [item, ...prev])}
+                    onExportDownloaded={() =>
+                      handleRecordLearningEvent({
+                        project,
+                        eventType: 'downloaded',
+                        source: 'mp4-export',
+                      })
+                    }
+                  />
+                ) : activeSection === 'home' ? (
+                  <MobileHomeHub
+                    project={project}
+                    projects={projects}
+                    downloadsCount={downloads.length}
+                    savedMusicCount={savedMusicTracks.length}
+                    onNavigate={handleNavigate}
+                    onOpenProject={(p) => {
+                      setProject(p);
+                      setCurrentTime(0);
+                      setActiveSection('maker');
+                      setStudioPanelMode('default');
+                    }}
+                    onCreateNewBlank={() => {
+                      const blank = createBlankProject(
+                        studioPrefs.defaultResolution,
+                        studioPrefs.defaultDuration
+                      );
+                      setProject(blank);
+                      setCurrentTime(0);
+                    }}
+                    onOpenAssistant={() => {
+                      if (isMobile) {
+                        setAssistantPanelOpen(true);
+                      } else {
+                        handleNavigate('assistant');
+                      }
+                    }}
+                    onStartPreview={handleStartPreview}
+                  />
+                ) : activeSection === 'maker' ? (
+                  <ShayariVisualMakerSection
+                    project={project}
+                    onUpdateProject={updateProject}
+                    preferences={creativePrefs}
+                    individualMemory={individualMemory}
+                    globalIntelligence={globalIntelligence}
+                    onRecordLearningEvent={handleRecordLearningEvent}
+                    onJumpToExport={() => setStudioPanelMode('export')}
+                    onOpenMusic={() => handleNavigate('music')}
+                    onOpenVoice={() => handleNavigate('voice')}
+                    onOpenKinetic={() => handleNavigate('kinetic')}
+                    onOpenLibrary={() => handleNavigate('library')}
+                    onOpenTimeline={() => setTimelineDockOpen(true)}
+                    onStartPreview={handleStartPreview}
+                    onAutoSyncReel={handleRunCombinedSync}
+                  />
+                ) : activeSection === 'assistant' ? (
+                  <CreativeAssistantSection
+                    project={project}
+                    onUpdateProject={updateProject}
+                    onApplyVerifiedUpdate={applyVerifiedProjectUpdate}
+                    preferences={creativePrefs}
+                    individualMemory={individualMemory}
+                    globalIntelligence={globalIntelligence}
+                    projects={projects}
+                    downloads={downloads}
+                    savedAudio={savedAudio}
+                    savedMusicTracks={savedMusicTracks}
+                    favorites={favorites}
+                    feedbackList={feedbackList}
+                    activeSection={activeSection}
+                    studioPanelMode={studioPanelMode}
+                    currentTime={currentTime}
+                    uid={firebaseUser?.uid ?? null}
+                    capabilities={capabilities}
+                    onApproveProposal={handleApproveProposal}
+                    onRecordLearningEvent={handleRecordLearningEvent}
+                    conversations={conversations}
+                    activeConversationId={resolvedActiveConv?.id || activeConversationId}
+                    onSelectConversation={setActiveConversationId}
+                    onCreateNewChat={handleCreateNewChat}
+                    onDeleteConversation={handleDeleteConversation}
+                    onUpdateActiveMessages={handleUpdateActiveMessages}
+                    onNavigateSection={handleNavigate}
+                    onCreateReelFromShayari={handleCreateReelFromShayariDraft}
+                    onCapabilitiesDetected={setCapabilities}
+                  />
+                ) : activeSection === 'music' ? (
+                  <MusicAudioStudioSection
+                    project={project}
+                    savedMusicTracks={savedMusicTracks}
+                    onUpdateProject={updateProject}
+                    onSaveMusicTrack={handleSaveMusicTrack}
+                    onDeleteMusicTrack={handleDeleteMusicTrack}
+                    onToggleFavoriteMusic={handleToggleFavoriteMusic}
+                    onUseSavedMusicTrack={handleUseSavedMusicTrack}
+                    onAutoSyncBeats={handleRunCombinedSync}
+                    onOpenMaker={() => handleNavigate('maker')}
+                  />
+                ) : activeSection === 'voice' ? (
+                  <VoiceUploadStudioSection
+                    project={project}
+                    onUpdateProject={updateProject}
+                    onSaveAudioItem={handleSaveAudioItem}
+                    onAutoSyncAll={handleRunCombinedSync}
+                    onOpenMaker={() => handleNavigate('maker')}
+                    onOpenMusic={() => handleNavigate('music')}
+                  />
+                ) : activeSection === 'library' ? (
+                  <EffectsLibrarySection
+                    project={project}
+                    imageSearchConfigured={capabilities.imageSearchConfigured}
+                    onUpdateProject={updateProject}
+                    onOpenMaker={() => handleNavigate('maker')}
+                  />
+                ) : activeSection === 'kinetic' ? (
+                  <KineticDirectorSection
+                    project={project}
+                    currentTime={currentTime}
+                    isPlaying={isPlaying}
+                    onTimeChange={setCurrentTime}
+                    onPlayingChange={setIsPlaying}
+                    onUpdateProject={updateProject}
+                    onOpenMusic={() => handleNavigate('music')}
+                    onOpenVoice={() => handleNavigate('voice')}
+                    onJumpToExport={() => setStudioPanelMode('export')}
+                  />
+                ) : activeSection === 'learning' ? (
+                  <LearningPreferencesSection
+                    preferences={creativePrefs}
+                    individualMemory={individualMemory}
+                    feedbackList={feedbackList}
+                    isSignedIn={Boolean(firebaseUser)}
+                    syncState={prefsSyncState}
+                    onUpdatePreferences={handleUpdateCreativePrefs}
+                    onDeleteEntry={handleDeletePrefEntry}
+                    onResetMemory={handleResetCreativeMemory}
+                    onDeleteFeedback={handleDeleteFeedback}
+                    onSyncCloud={handleSyncCreativePrefsCloud}
+                  />
+                ) : activeSection === 'owner-dashboard' ? (
+                  <OwnerLearningDashboardSection
+                    ownerEmail={firebaseUser?.email || null}
+                    emailVerified={Boolean(firebaseUser?.emailVerified)}
+                    globalIntelligence={globalIntelligence}
+                    preferences={creativePrefs}
+                    feedbackList={feedbackList}
+                    syncState={prefsSyncState}
+                    lastSyncedAt={prefsLastSyncedAt}
+                    syncDiagnostics={prefsSyncDiagnostics}
+                    onRefreshFromCloud={handleRefreshGlobalCloud}
+                    onPublishOwnerSnapshot={handlePublishOwnerSnapshot}
+                    onImportPreferences={handleImportCreativePreferences}
+                    onSyncCloud={handleSyncCreativePrefsCloud}
+                  />
+                ) : activeSection === 'account' ? (
+                  <AccountSettingsSection
+                    firebaseUser={firebaseUser}
+                    userProfile={userProfile}
+                    preferences={studioPrefs}
+                    capabilities={capabilities}
+                    onUpdatePreferences={handleUpdateStudioPrefs}
+                  />
+                ) : (
+                  <div className="space-y-5 min-w-0">
+                    <div className="flex overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+                      {(
+                        [
+                          { id: 'projects', label: `Saved Projects (${projects.length})` },
+                          { id: 'downloads', label: `Rendered Videos (${downloads.length})` },
+                          { id: 'audio', label: `My Audio (${savedAudio.length})` },
+                          { id: 'favorites', label: `Favourite Shayari (${favorites.length})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setProjectsSubTab(tab.id)}
+                          className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
+                            projectsSubTab === tab.id
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-[#141418] border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>{tab.label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {projectsSubTab === 'projects' && (
+                      <MyProjectsSection
+                        projects={projects}
+                        activeProjectId={project.id}
+                        firebaseConfigured={isStandaloneFirebaseConfigured()}
+                        firebaseUser={firebaseUser}
+                        onOpenProject={(p) => {
+                          setProject(p);
+                          setCurrentTime(0);
+                          setActiveSection('maker');
+                          setStudioPanelMode('default');
+                        }}
+                        onCreateNewBlank={() => {
+                          const blank = createBlankProject(
+                            studioPrefs.defaultResolution,
+                            studioPrefs.defaultDuration
+                          );
+                          setProject(blank);
+                          setCurrentTime(0);
+                          setActiveSection('maker');
+                          setStudioPanelMode('default');
+                        }}
+                        onLoadDemoProject={() => {
+                          const demo = createLabelledDemoProject();
+                          setProject(demo);
+                          setCurrentTime(0);
+                          setActiveSection('maker');
+                          setStudioPanelMode('default');
+                        }}
+                        onDuplicateProject={async (p) => {
+                          const copy: ReelProject = {
+                            ...p,
+                            id: crypto.randomUUID(),
+                            title: `${p.title} (Copy)`,
+                            createdAt: new Date().toISOString(),
+                            updatedAt: new Date().toISOString(),
+                          };
+                          await saveProjectLocal(copy, firebaseUser?.uid);
+                          setProjects((prev) => [copy, ...prev]);
+                        }}
+                        onDeleteProject={async (id) => {
+                          await deleteProjectLocal(id);
+                          setProjects((prev) => prev.filter((p) => p.id !== id));
+                          if (firebaseUser) {
+                            await deleteProjectFromCloudFirestore(id).catch(() => undefined);
+                          }
+                        }}
+                        onSyncProjectToFirebase={async (p) => {
+                          await syncProjectToCloudFirestore(p);
+                        }}
+                      />
+                    )}
+
+                    {projectsSubTab === 'downloads' && (
+                      <MyDownloadsSection
+                        downloads={downloads}
+                        onDeleteDownload={async (id) => {
+                          await deleteRenderedDownload(id);
+                          setDownloads((prev) => prev.filter((d) => d.id !== id));
+                        }}
+                        onGoToCreator={() => setStudioPanelMode('export')}
+                      />
+                    )}
+
+                    {projectsSubTab === 'audio' && (
+                      <MyAudioSection
+                        audioItems={savedAudio}
+                        activeAudioDataUrl={project.voiceover.audioDataUrl}
+                        onAttachToReel={(item) => {
+                          updateProject((prev) => ({
+                            ...prev,
+                            voiceover: {
+                              ...prev.voiceover,
+                              source: 'uploaded',
+                              label: item.title,
+                              audioDataUrl: item.audioDataUrl,
+                              durationSec: item.durationSec,
+                              speed: item.speed || 1,
+                              volume: 100,
+                            },
+                          }));
+                          flashToast(`Attached "${item.title}" to active reel.`);
+                        }}
+                        onDeleteAudio={async (id) => {
+                          await deleteSavedAudioLocal(id);
+                          setSavedAudio((prev) => prev.filter((a) => a.id !== id));
+                          if (firebaseUser) {
+                            await deleteSavedAudioFromCloud(id).catch(() => undefined);
+                          }
+                        }}
+                        onGoToVoiceStudio={() => handleNavigate('voice')}
+                      />
+                    )}
+
+                    {projectsSubTab === 'favorites' && (
+                      <FavoriteShayariSection
+                        items={favorites}
+                        onOpenInReelCreator={(fav) => {
+                          updateProject((prev) => ({
+                            ...prev,
+                            title: fav.title,
+                            theme: fav.theme,
+                            shayariText: fav.shayariText,
+                            caption: fav.caption,
+                            hashtags: fav.hashtags,
+                          }));
+                          setActiveSection('maker');
+                        }}
+                        onSendToVoiceStudio={(fav) => {
+                          updateProject((prev) => ({
+                            ...prev,
+                            shayariText: fav.shayariText,
+                          }));
+                          setActiveSection('voice');
+                        }}
+                        onDeleteFavorite={async (id) => {
+                          await deleteFavoriteShayariLocal(id);
+                          setFavorites((prev) => prev.filter((f) => f.id !== id));
+                          if (firebaseUser) {
+                            await deleteFavoriteShayariFromCloud(id).catch(() => undefined);
+                          }
+                        }}
+                        onGoToShayariStudio={() => handleNavigate('maker')}
+                      />
+                    )}
                   </div>
+                )}
 
-                  {projectsSubTab === 'projects' && (
-                    <MyProjectsSection
-                      projects={projects}
-                      activeProjectId={project.id}
-                      firebaseConfigured={isStandaloneFirebaseConfigured()}
-                      firebaseUser={firebaseUser}
-                      onOpenProject={(p) => {
-                        setProject(p);
-                        setCurrentTime(0);
-                        setActiveSection('maker');
-                        setStudioPanelMode('default');
-                      }}
-                      onCreateNewBlank={() => {
-                        const blank = createBlankProject(
-                          studioPrefs.defaultResolution,
-                          studioPrefs.defaultDuration
-                        );
-                        setProject(blank);
-                        setCurrentTime(0);
-                        setActiveSection('maker');
-                        setStudioPanelMode('default');
-                      }}
-                      onLoadDemoProject={() => {
-                        const demo = createLabelledDemoProject();
-                        setProject(demo);
-                        setCurrentTime(0);
-                        setActiveSection('maker');
-                        setStudioPanelMode('default');
-                      }}
-                      onDuplicateProject={async (p) => {
-                        const copy: ReelProject = {
-                          ...p,
-                          id: crypto.randomUUID(),
-                          title: `${p.title} (Copy)`,
-                          createdAt: new Date().toISOString(),
-                          updatedAt: new Date().toISOString(),
-                        };
-                        await saveProjectLocal(copy, firebaseUser?.uid);
-                        setProjects((prev) => [copy, ...prev]);
-                      }}
-                      onDeleteProject={async (id) => {
-                        await deleteProjectLocal(id);
-                        setProjects((prev) => prev.filter((p) => p.id !== id));
-                        if (firebaseUser) {
-                          await deleteProjectFromCloudFirestore(id).catch(() => undefined);
-                        }
-                      }}
-                      onSyncProjectToFirebase={async (p) => {
-                        await syncProjectToCloudFirestore(p);
-                      }}
+                {/* Desktop Expandable Bottom Timeline Dock */}
+                {!isMobile && timelineDockOpen && studioPanelMode !== 'export' && (
+                  <div className="rounded-2xl bg-[#111115] border border-amber-400/25 p-4 shadow-xl">
+                    <Step7VideoEditor
+                      project={project}
+                      showHindiTips={studioPrefs.showHindiTips}
+                      currentTime={currentTime}
+                      isPlaying={isPlaying}
+                      onTimeChange={setCurrentTime}
+                      onPlayingChange={setIsPlaying}
+                      onChange={updateProject}
+                      onPrevStep={() => setTimelineDockOpen(false)}
+                      onProceedToRender={() => setStudioPanelMode('export')}
+                      compactDock
+                      onCollapseDock={() => setTimelineDockOpen(false)}
                     />
-                  )}
-
-                  {projectsSubTab === 'downloads' && (
-                    <MyDownloadsSection
-                      downloads={downloads}
-                      onDeleteDownload={async (id) => {
-                        await deleteRenderedDownload(id);
-                        setDownloads((prev) => prev.filter((d) => d.id !== id));
-                      }}
-                      onGoToCreator={() => setStudioPanelMode('export')}
-                    />
-                  )}
-
-                  {projectsSubTab === 'audio' && (
-                    <MyAudioSection
-                      audioItems={savedAudio}
-                      activeAudioDataUrl={project.voiceover.audioDataUrl}
-                      onAttachToReel={(item) => {
-                        updateProject((prev) => ({
-                          ...prev,
-                          voiceover: {
-                            ...prev.voiceover,
-                            source: 'uploaded',
-                            label: item.title,
-                            audioDataUrl: item.audioDataUrl,
-                            durationSec: item.durationSec,
-                            speed: item.speed || 1,
-                            volume: 100,
-                          },
-                        }));
-                        flashToast(`Attached "${item.title}" to active reel.`);
-                      }}
-                      onDeleteAudio={async (id) => {
-                        await deleteSavedAudioLocal(id);
-                        setSavedAudio((prev) => prev.filter((a) => a.id !== id));
-                        if (firebaseUser) {
-                          await deleteSavedAudioFromCloud(id).catch(() => undefined);
-                        }
-                      }}
-                      onGoToVoiceStudio={() => handleNavigate('voice')}
-                    />
-                  )}
-
-                  {projectsSubTab === 'favorites' && (
-                    <FavoriteShayariSection
-                      items={favorites}
-                      onOpenInReelCreator={(fav) => {
-                        updateProject((prev) => ({
-                          ...prev,
-                          title: fav.title,
-                          theme: fav.theme,
-                          shayariText: fav.shayariText,
-                          caption: fav.caption,
-                          hashtags: fav.hashtags,
-                        }));
-                        setActiveSection('maker');
-                      }}
-                      onSendToVoiceStudio={(fav) => {
-                        updateProject((prev) => ({
-                          ...prev,
-                          shayariText: fav.shayariText,
-                        }));
-                        setActiveSection('voice');
-                      }}
-                      onDeleteFavorite={async (id) => {
-                        await deleteFavoriteShayariLocal(id);
-                        setFavorites((prev) => prev.filter((f) => f.id !== id));
-                        if (firebaseUser) {
-                          await deleteFavoriteShayariFromCloud(id).catch(() => undefined);
-                        }
-                      }}
-                      onGoToShayariStudio={() => handleNavigate('maker')}
-                    />
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </Suspense>
             </div>
 
-            {/* Live Vertical 9:16 Preview Column */}
+            {/* Live Vertical 9:16 Preview Column (Top-first on mobile for Maker & Kinetic, right column on desktop) */}
             {showPreview && (
-              <div id="live-reel-preview" className="xl:sticky xl:top-20 xl:self-start">
+              <div
+                id="live-reel-preview"
+                className={`min-w-0 lg:sticky lg:top-20 lg:self-start ${
+                  activeSection === 'maker' || activeSection === 'kinetic'
+                    ? 'order-first lg:order-last'
+                    : 'order-last'
+                }`}
+              >
                 <VerticalReelPreview
                   project={project}
                   currentTime={currentTime}
@@ -1925,39 +2039,83 @@ export default function App() {
           </div>
         </main>
 
-        {/* Mobile Bottom Thumb-Zone Navigation Bar (<= 15% viewport height) */}
-        <nav
-          aria-label="Quick navigation"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-[#111115]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center px-1"
-        >
-          {(
-            [
-              { id: 'maker', label: 'Create', icon: Film },
-              { id: 'kinetic', label: 'Animate', icon: Wand2 },
-              { id: 'music', label: 'Music', icon: Music },
-              { id: 'projects', label: 'Saved', icon: FolderOpen },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = activeSection === tab.id && studioPanelMode === 'default';
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => handleNavigate(tab.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg ${
-                  active ? 'text-amber-400' : 'text-zinc-400'
-                }`}
-              >
-                <Icon className="w-4.5 h-4.5" />
-                <span className="text-[10px] font-medium">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {/* Mobile Timeline Bottom Sheet */}
+        {isMobile && (
+          <AdaptiveSheet
+            open={timelineDockOpen}
+            onClose={() => setTimelineDockOpen(false)}
+            title="Multi-Track Timeline"
+            subtitle={`${project.slides.length} slides · ${project.subtitles.length} cues`}
+          >
+            <Suspense fallback={sectionFallback}>
+              <Step7VideoEditor
+                project={project}
+                showHindiTips={studioPrefs.showHindiTips}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+                onTimeChange={setCurrentTime}
+                onPlayingChange={setIsPlaying}
+                onChange={updateProject}
+                onPrevStep={() => setTimelineDockOpen(false)}
+                onProceedToRender={() => {
+                  setTimelineDockOpen(false);
+                  setStudioPanelMode('export');
+                }}
+                compactDock
+                onCollapseDock={() => setTimelineDockOpen(false)}
+              />
+            </Suspense>
+          </AdaptiveSheet>
+        )}
+
+        {/* Mobile 5-Item Thumb-Zone Bottom Navigation Bar (Never rendered on Desktop >= 1024px) */}
+        {!hideMobileBottomNav && (
+          <nav
+            aria-label="Mobile studio navigation"
+            className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-[#111115]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 items-center px-1"
+          >
+            {(
+              [
+                { id: 'home', label: 'Home', icon: Home },
+                { id: 'maker', label: 'Shayari Reel', icon: Film },
+                { id: 'music', label: 'Music', icon: Music },
+                { id: 'projects', label: 'Projects', icon: FolderOpen },
+                { id: 'assistant', label: 'AI Assistant', icon: Sparkles },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active =
+                tab.id === 'assistant'
+                  ? false
+                  : activeSection === tab.id && studioPanelMode === 'default';
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (tab.id === 'assistant') {
+                      setAssistantPanelOpen(true);
+                    } else {
+                      setAssistantPanelOpen(false);
+                      handleNavigate(tab.id);
+                    }
+                  }}
+                  className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 px-0.5 rounded-xl transition-colors cursor-pointer ${
+                    active ? 'text-amber-400' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Icon className="w-4.5 h-4.5 shrink-0" />
+                  <span className="text-[10px] font-medium leading-none truncate max-w-full">
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
 
-      {/* Docked Desktop / Bottom-Sheet Mobile ReelSuno AI Companion */}
+      {/* Docked Desktop / Fullscreen Mobile ReelSuno AI Companion */}
       {!(activeSection === 'assistant' && studioPanelMode === 'default') && (
         <FloatingAiAssistantBot
           project={project}
@@ -1986,6 +2144,7 @@ export default function App() {
           onRecordLearningEvent={handleRecordLearningEvent}
           onCreateReelFromShayari={handleCreateReelFromShayariDraft}
           onCapabilitiesDetected={setCapabilities}
+          onNavigateMaker={() => handleNavigate('maker')}
         />
       )}
 
@@ -1993,7 +2152,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#18181f] border border-amber-400/40 text-xs font-medium text-amber-100 shadow-xl whitespace-nowrap"
+          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#18181f] border border-amber-400/40 text-xs font-medium text-amber-100 shadow-xl max-w-[90vw] truncate"
         >
           {toast}
         </div>

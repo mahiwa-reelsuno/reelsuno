@@ -22,6 +22,8 @@ interface Step7VideoEditorProps {
   onChange: (updater: (prev: ReelProject) => ReelProject) => void;
   onPrevStep: () => void;
   onProceedToRender: () => void;
+  compactDock?: boolean;
+  onCollapseDock?: () => void;
 }
 
 export const Step7VideoEditor: React.FC<Step7VideoEditorProps> = ({
@@ -34,6 +36,8 @@ export const Step7VideoEditor: React.FC<Step7VideoEditorProps> = ({
   onChange,
   onPrevStep,
   onProceedToRender,
+  compactDock = false,
+  onCollapseDock,
 }) => {
   const [selectedCueId, setSelectedCueId] = useState<string>(
     project.subtitles[0]?.id || ''
@@ -81,30 +85,43 @@ export const Step7VideoEditor: React.FC<Step7VideoEditorProps> = ({
   };
 
   return (
-    <div className="space-y-6 min-w-0">
+    <div className={`${compactDock ? 'space-y-4' : 'space-y-6'} min-w-0`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg sm:text-xl font-semibold text-white">
-            07. Multi-Track Video Editor · टाइमलाइन वीडियो एडिटर
+        <div className="min-w-0">
+          <h2 className={`${compactDock ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'} font-semibold text-white truncate`}>
+            {compactDock
+              ? 'Timeline Dock · मल्टी-ट्रैक टाइमलाइन'
+              : '07. Multi-Track Video Editor · टाइमलाइन वीडियो एडिटर'}
           </h2>
-          {showHindiTips && (
+          {!compactDock && showHindiTips && (
             <p className="text-xs sm:text-sm text-zinc-400 mt-1">
               तस्वीरों का समय व क्रम बदलें, सबटाइटल टाइमिंग एडजस्ट करें, आवाज़ व संगीत का बैलेंस जाँचें और MP4 रेंडर करें।
             </p>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            onPlayingChange(false);
-            onProceedToRender();
-          }}
-          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Film className="w-4 h-4" />
-          <span>Render Video</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {compactDock && onCollapseDock && (
+            <button
+              type="button"
+              onClick={onCollapseDock}
+              className="min-h-[38px] px-3 rounded-xl border border-white/12 bg-[#1a1a20] text-xs text-zinc-300 hover:text-white cursor-pointer"
+            >
+              Collapse
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onPlayingChange(false);
+              onProceedToRender();
+            }}
+            className="inline-flex items-center gap-2 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-zinc-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Film className="w-4 h-4" />
+            <span>Render Video</span>
+          </button>
+        </div>
       </div>
 
       <div className="p-3.5 rounded-2xl bg-[#141418] border border-white/10 flex flex-wrap items-center justify-between gap-3">
