@@ -609,6 +609,15 @@ export interface AssistantMusicLink {
   trackId?: string;
 }
 
+export interface AssistantMusicOption {
+  id: string;
+  title: string;
+  category: MusicCategory;
+  bpm: number;
+  source: 'library' | 'saved';
+  reason: string;
+}
+
 export interface AssistantExecutableSuggestion {
   id: string;
   label: string;
@@ -642,6 +651,7 @@ export interface AssistantChatMessage {
   actionsApplied?: AssistantActionApplied[];
   pendingProposals?: PendingPreferenceProposal[];
   musicLinks?: AssistantMusicLink[];
+  musicSearchResults?: AssistantMusicOption[];
   suggestedAction?: AssistantExecutableSuggestion;
   shayariDraft?: AssistantShayariDraft;
   attachment?: AssistantAttachmentInfo;

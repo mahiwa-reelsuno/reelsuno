@@ -2,6 +2,7 @@ import type {
   AssistantActionApplied,
   AssistantExecutableSuggestion,
   AssistantMusicLink,
+  AssistantMusicOption,
   AssistantShayariDraft,
   CreativePreferencesState,
   DashboardSection,
@@ -40,7 +41,11 @@ import {
   splitShayariLines,
 } from './creativeDirector';
 import { buildKineticTypographyPlan } from './kineticDirector';
-import { ROYALTY_FREE_LIBRARY } from './musicEngine';
+import {
+  ROYALTY_FREE_LIBRARY,
+  buildProjectMusicFromSelection,
+  searchAndSelectBestMusic,
+} from './musicEngine';
 import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
 import { answerWebsiteQuestion } from './websiteKnowledge';
 import { getFirebaseIdToken, syncAiUsageSummaryToCloud } from './firebaseOptional';
@@ -145,16 +150,315 @@ export function getTransparentDirectorSummary(project: ReelProject): Transparent
   };
 }
 
+export interface ActionExpectation {
+  kind:
+    | 'music_volume'
+    | 'music_track'
+    | 'music_muted'
+    | 'voice_volume'
+    | 'auto_duck'
+    | 'visual_effect'
+    | 'glow_color'
+    | 'background_slide'
+    | 'emotion'
+    | 'template'
+    | 'look_preset'
+    | 'font_size'
+    | 'font_family'
+    | 'text_align'
+    | 'text_animation'
+    | 'particle_type'
+    | 'duration'
+    | 'transition'
+    | 'timeline_sync';
+  expectedValue?: unknown;
+  beforeValue?: unknown;
+  vfxKey?: keyof VisualEffectsConfig;
+  description: string;
+}
+
+export interface VerifiedActionResult {
+  verified: boolean;
+  nextProject: ReelProject;
+  verifiedLabels: string[];
+  failedChecks: string[];
+}
+
+export function verifyProjectActionOutcome(
+  before: ReelProject,
+  after: ReelProject,
+  expectations: ActionExpectation[]
+): { verified: boolean; verifiedLabels: string[]; failedChecks: string[] } {
+  const verifiedLabels: string[] = [];
+  const failedChecks: string[] = [];
+
+  for (const exp of expectations) {
+    switch (exp.kind) {
+      case 'music_volume': {
+        const expectedVol = Number(exp.expectedValue);
+        const hasAudioSource = after.music.source !== 'none';
+        if (after.music.volume === expectedVol && (expectedVol === 0 || hasAudioSource)) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'music_track': {
+        const expectedId = typeof exp.expectedValue === 'string' ? exp.expectedValue : undefined;
+        const excludePrevId = typeof exp.beforeValue === 'string' ? exp.beforeValue : undefined;
+        const hasSource = after.music.source === 'library' || after.music.source === 'uploaded';
+        const hasTrackRef = Boolean(after.music.trackId || after.music.uploadedDataUrl);
+        const hasTitle = Boolean(after.music.title && after.music.title !== 'No background music');
+        const audibleVol = after.music.volume > 0;
+        const matchesId = !expectedId || after.music.trackId === expectedId;
+        const changedTrack = !excludePrevId || after.music.trackId !== excludePrevId;
+        if (hasSource && hasTrackRef && hasTitle && audibleVol && matchesId && changedTrack) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'music_muted': {
+        if (after.music.source === 'none' || after.music.volume === 0) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'voice_volume': {
+        const expectedVol = Number(exp.expectedValue);
+        if (after.voiceover.source !== 'none' && after.voiceover.volume === expectedVol) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'auto_duck': {
+        if (after.music.autoDuckWhenVoicePlays === Boolean(exp.expectedValue)) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'visual_effect': {
+        if (exp.vfxKey) {
+          const actualVal = Boolean(after.visualEffects?.[exp.vfxKey]);
+          if (actualVal === Boolean(exp.expectedValue)) {
+            verifiedLabels.push(exp.description);
+          } else {
+            failedChecks.push(exp.description);
+          }
+        }
+        break;
+      }
+      case 'glow_color': {
+        if (after.subtitleStyle.glowColor === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'background_slide': {
+        const prevSlide = before.slides[0];
+        const nextSlide = after.slides[0];
+        const changed =
+          Boolean(nextSlide) &&
+          (nextSlide.id !== prevSlide?.id ||
+            nextSlide.name !== prevSlide?.name ||
+            nextSlide.imageUrl !== prevSlide?.imageUrl ||
+            after.reelTemplate !== before.reelTemplate);
+        if (changed) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'emotion': {
+        if (after.emotion === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'template': {
+        if (after.reelTemplate === exp.expectedValue && after.slides.length > 0) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'look_preset': {
+        const hasEmotion = after.emotion === exp.expectedValue;
+        const hasSlides = after.slides.length > 0;
+        const timelineSynced =
+          !after.shayariText.trim() ||
+          ((after.scenePlan?.length || 0) > 0 && after.subtitles.length > 0);
+        if (hasEmotion && hasSlides && timelineSynced) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'font_size': {
+        if (after.subtitleStyle.fontSize === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'font_family': {
+        if (after.subtitleStyle.fontFamily === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'text_align': {
+        if (after.subtitleStyle.textAlign === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'text_animation': {
+        if (after.subtitleStyle.animation === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'particle_type': {
+        if (after.particleType === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'duration': {
+        if (after.duration === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'transition': {
+        if (after.globalTransition === exp.expectedValue) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+      case 'timeline_sync': {
+        const synced =
+          !after.shayariText.trim() ||
+          ((after.scenePlan?.length || 0) > 0 && after.subtitles.length > 0);
+        if (synced) {
+          verifiedLabels.push(exp.description);
+        } else {
+          failedChecks.push(exp.description);
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    verified: failedChecks.length === 0,
+    verifiedLabels,
+    failedChecks,
+  };
+}
+
+export function executeAndVerifyProjectUpdate(
+  baseProject: ReelProject,
+  updater: (prev: ReelProject) => ReelProject,
+  expectations: ActionExpectation[] = []
+): VerifiedActionResult {
+  const computed = updater(baseProject);
+  const normalized: ReelProject = {
+    ...computed,
+    isDemo: false,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (expectations.length === 0) {
+    const didMutate =
+      JSON.stringify({
+        shayariText: baseProject.shayariText,
+        emotion: baseProject.emotion,
+        reelTemplate: baseProject.reelTemplate,
+        particleType: baseProject.particleType,
+        effectIntensity: baseProject.effectIntensity,
+        globalTransition: baseProject.globalTransition,
+        duration: baseProject.duration,
+        visualEffects: baseProject.visualEffects,
+        music: baseProject.music,
+        voiceover: baseProject.voiceover,
+        subtitleStyle: baseProject.subtitleStyle,
+        slides: baseProject.slides,
+        subtitles: baseProject.subtitles,
+      }) !==
+      JSON.stringify({
+        shayariText: normalized.shayariText,
+        emotion: normalized.emotion,
+        reelTemplate: normalized.reelTemplate,
+        particleType: normalized.particleType,
+        effectIntensity: normalized.effectIntensity,
+        globalTransition: normalized.globalTransition,
+        duration: normalized.duration,
+        visualEffects: normalized.visualEffects,
+        music: normalized.music,
+        voiceover: normalized.voiceover,
+        subtitleStyle: normalized.subtitleStyle,
+        slides: normalized.slides,
+        subtitles: normalized.subtitles,
+      });
+    return {
+      verified: didMutate,
+      nextProject: normalized,
+      verifiedLabels: didMutate ? ['Updated active reel'] : [],
+      failedChecks: didMutate ? [] : ['No editor property changed'],
+    };
+  }
+
+  const check = verifyProjectActionOutcome(baseProject, normalized, expectations);
+  return {
+    verified: check.verified,
+    nextProject: normalized,
+    verifiedLabels: check.verifiedLabels,
+    failedChecks: check.failedChecks,
+  };
+}
+
 export interface AssistantResponse {
   replyText: string;
   reason?: string;
   projectUpdater?: (prev: ReelProject) => ReelProject;
+  actionExpectations?: ActionExpectation[];
   actionsApplied: AssistantActionApplied[];
   pendingProposals: PendingPreferenceProposal[];
   failedParts?: string[];
   addedEffects?: string[];
   removedEffects?: string[];
   musicLinks?: AssistantMusicLink[];
+  musicSearchResults?: AssistantMusicOption[];
   suggestedAction?: AssistantExecutableSuggestion;
   shayariDraft?: AssistantShayariDraft;
   createNewReelDraft?: AssistantShayariDraft;
@@ -274,58 +578,91 @@ export function processCreativeAssistantCommand(
   rawInput: string,
   project: ReelProject,
   prefs: CreativePreferencesState,
-  currentTimeSec = 0
+  currentTimeSec = 0,
+  savedMusicTracks: SavedMusicTrackItem[] = []
 ): AssistantResponse {
   const input = rawInput.trim();
   const low = input.toLowerCase();
   const lang = detectUserLanguageStyle(input);
   const actions: AssistantActionApplied[] = [];
-  const proposals: PendingPreferenceProposal[] = [];
+  const expectations: ActionExpectation[] = [];
   const failedParts: string[] = [];
   const addedEffects: string[] = [];
   const removedEffects: string[] = [];
 
-  // 0A. Explicit track selection from Music Suggestion card (`apply studio track <id>`)
+  // 0A. Explicit track selection (`apply studio track <id>`)
   const studioTrackMatch = low.match(/^apply studio track ([a-z0-9-]+)$/);
   if (studioTrackMatch) {
-    const track = ROYALTY_FREE_LIBRARY.find((t) => t.id === studioTrackMatch[1]);
-    if (!track) {
+    const targetId = studioTrackMatch[1];
+    const libTrack = ROYALTY_FREE_LIBRARY.find((t) => t.id === targetId);
+    const savedTrack = savedMusicTracks.find((t) => t.id === targetId);
+    if (!libTrack && !savedTrack) {
       return {
         replyText:
           lang === 'english'
-            ? 'That studio track could not be found in the built-in library.'
-            : 'Yeh track built-in library mein nahi mila.',
+            ? 'That track could not be found in the built-in or saved library.'
+            : 'Yeh track built-in ya saved library mein nahi mila.',
         actionsApplied: [],
         pendingProposals: [],
-        failedParts: ['Unknown studio track ID'],
+        failedParts: ['Unknown track ID'],
       };
     }
+    const selectionMatch = libTrack
+      ? {
+          id: libTrack.id,
+          title: `${libTrack.titleHindi} · ${libTrack.title}`,
+          category: libTrack.category,
+          bpm: libTrack.bpm,
+          source: 'library' as const,
+          score: 100,
+          reason: `${libTrack.category} (${libTrack.bpm} BPM)`,
+          libraryTrack: libTrack,
+        }
+      : {
+          id: savedTrack!.id,
+          title: savedTrack!.title,
+          category: savedTrack!.mood,
+          bpm: savedTrack!.detectedBpm || 72,
+          source: 'saved' as const,
+          score: 100,
+          reason: `${savedTrack!.mood}`,
+          savedTrack: savedTrack!,
+        };
+
+    const nextMusicState = buildProjectMusicFromSelection({
+      selection: selectionMatch,
+      durationSec: project.duration,
+      baseMusic: project.music,
+      hasVoiceover: project.voiceover.source !== 'none',
+    });
+
     return {
       replyText:
         lang === 'english'
-          ? `Applied "${track.title}" (${track.category}, ${track.bpm} BPM) to your active reel.`
-          : `Active reel mein "${track.title}" (${track.category}, ${track.bpm} BPM) laga diya hai.`,
+          ? `Attached "${selectionMatch.title}" (${selectionMatch.category}, ${selectionMatch.bpm} BPM) to your active reel.`
+          : `Active reel mein "${selectionMatch.title}" (${selectionMatch.category}, ${selectionMatch.bpm} BPM) laga diya hai.`,
       projectUpdater: (prev) => ({
         ...prev,
-        music: {
-          ...prev.music,
-          source: 'library',
-          trackId: track.id,
-          title: track.title,
-          category: track.category,
-          detectedBpm: track.bpm,
-          sourceLabel: track.sourceLabel,
-          licenseInfo: track.licenseInfo,
-          attribution: track.attribution,
-          uploadedDataUrl: undefined,
-        },
+        music: buildProjectMusicFromSelection({
+          selection: selectionMatch,
+          durationSec: prev.duration,
+          baseMusic: prev.music,
+          hasVoiceover: prev.voiceover.source !== 'none',
+        }),
       }),
+      actionExpectations: [
+        {
+          kind: 'music_track',
+          expectedValue: nextMusicState.trackId,
+          description: `Music track set to ${selectionMatch.title}`,
+        },
+      ],
       actionsApplied: [
         {
           id: `act-mtrack-${Date.now()}`,
-          label: `Music track set to ${track.title}`,
+          label: `Music set to ${selectionMatch.title}`,
           beforeValue: project.music.title,
-          afterValue: track.title,
+          afterValue: selectionMatch.title,
         },
       ],
       pendingProposals: [],
@@ -338,6 +675,7 @@ export function processCreativeAssistantCommand(
   let nextMusicVol: number | undefined;
   let nextVoiceVol: number | undefined;
   let nextAutoDuck: boolean | undefined;
+  let nextMusicState: ReelProject['music'] | undefined;
   let nextFontSize: number | undefined;
   let nextFont: HindiSubtitleFont | undefined;
   let nextTextColor: string | undefined;
@@ -355,20 +693,122 @@ export function processCreativeAssistantCommand(
   let hasVisualEffectsChange = false;
   let triggerReplan = false;
 
-  const isTemp =
-    /\b(sirf is reel|is video|only this|temporary|abhi ke liye|once)\b/i.test(low);
+  const isVolumeIntent =
+    /(\d{1,3})\s*%/.test(low) ||
+    /(kam|low|dheema|dhima|soft|quiet|down|halka|कम|धीमा|zyada|jada|badhao|badha|loud|up|tez|high|ज़्यादा|बढ़ा|mute|band|off|chup|silence|voice ke neeche|under voice|balance)/.test(
+      low
+    );
 
-  // 1. Music volume / duck under voice commands
+  const hasMusicNoun = /\b(music|song|songs|gaana|gana|bgm|audio|track|संगीत|गाना)\b/.test(low);
+
+  // 1A. Music Search / Intelligent Selection / Change Track commands
+  if (hasMusicNoun && !isVolumeIntent) {
+    const isSearchBrowseOnly =
+      /\b(search|dhund|dhundho|find|browse|list|show|dikhao)\b/.test(low) &&
+      !/\b(lagao|laga|apply|select|choose|pick|set|change|badlo|badal|switch|replace|chahiye)\b/.test(
+        low
+      );
+    const isTrackChange =
+      /\b(change|badlo|badal|switch|replace|another|doosra|dusra|naya|new|next)\b/.test(low);
+    const isTrackSelection =
+      isTrackChange ||
+      /\b(lagao|laga|apply|select|choose|pick|set|chahiye|add|play|fit|best|suitable|matching)\b/.test(
+        low
+      );
+
+    if (isSearchBrowseOnly || isTrackSelection) {
+      const outcome = searchAndSelectBestMusic({
+        query: input,
+        shayariText: project.shayariText,
+        emotion: project.emotion,
+        savedMusicTracks,
+        excludeTrackId: isTrackChange ? project.music.trackId : undefined,
+      });
+
+      const toOptions = (list: typeof outcome.matches): AssistantMusicOption[] =>
+        list.map((m) => ({
+          id: m.id,
+          title: m.title,
+          category: m.category,
+          bpm: m.bpm,
+          source: m.source,
+          reason: m.reason,
+        }));
+
+      if (!outcome.matched || !outcome.bestMatch) {
+        const availableNames = outcome.fallbackTracks
+          .slice(0, 4)
+          .map((t) => `${t.title} (${t.category})`)
+          .join(', ');
+        return {
+          replyText:
+            lang === 'english'
+              ? `No exact matching track was found in the local royalty-free library for that request. Available tracks you can pick from: ${availableNames}.`
+              : `Aapki request ke liye local library mein exact matching track nahi mila. Yeh tracks available hain: ${availableNames}.`,
+          actionsApplied: [],
+          pendingProposals: [],
+          musicSearchResults: toOptions(outcome.fallbackTracks),
+        };
+      }
+
+      if (isSearchBrowseOnly) {
+        return {
+          replyText:
+            lang === 'english'
+              ? `Found ${outcome.matches.length} matching track(s) in your royalty-free library:`
+              : `Local library mein ${outcome.matches.length} matching track(s) mile hain:`,
+          actionsApplied: [],
+          pendingProposals: [],
+          musicSearchResults: toOptions(outcome.matches),
+        };
+      }
+
+      // Apply the best matched track directly to the reel & timeline
+      const chosen = outcome.bestMatch;
+      nextMusicState = buildProjectMusicFromSelection({
+        selection: chosen,
+        durationSec: project.duration,
+        baseMusic: project.music,
+        hasVoiceover: project.voiceover.source !== 'none',
+      });
+      actions.push({
+        id: `act-mtrack-${Date.now()}`,
+        label: `Music set to "${chosen.title}" (${chosen.category}, ${chosen.bpm} BPM)`,
+        beforeValue: project.music.title,
+        afterValue: chosen.title,
+      });
+      expectations.push({
+        kind: 'music_track',
+        expectedValue: nextMusicState.trackId,
+        beforeValue: isTrackChange ? project.music.trackId : undefined,
+        description: `Music track set to ${chosen.title}`,
+      });
+    }
+  }
+
+  // 1B. Music volume / duck under voice commands
   if (/(voice ke neeche|under voice|music ko voice|balance)/.test(low)) {
     nextAutoDuck = true;
     nextVoiceVol = Math.max(110, project.voiceover.volume || 100);
-    nextMusicVol = Math.min(34, project.music.volume);
+    nextMusicVol = Math.min(34, project.music.volume || 34);
     actions.push({
       id: `act-duck-${Date.now()}`,
       label: `Auto-ducking enabled: Music ${nextMusicVol}%, Voice ${nextVoiceVol}%`,
       beforeValue: `Music ${project.music.volume}%`,
       afterValue: `Music ${nextMusicVol}%`,
     });
+    expectations.push(
+      {
+        kind: 'auto_duck',
+        expectedValue: true,
+        description: 'Auto-ducking enabled',
+      },
+      {
+        kind: 'music_volume',
+        expectedValue: nextMusicVol,
+        description: `Music volume set to ${nextMusicVol}%`,
+      }
+    );
     if (project.voiceover.source === 'none') {
       failedParts.push(
         lang === 'english'
@@ -376,7 +816,7 @@ export function processCreativeAssistantCommand(
           : 'Note: Abhi koi voice file upload nahi hai — Voice Upload tab mein awaaz jodein tabhi ducking sunai degi.'
       );
     }
-  } else if (/music|संगीत|gaana|गाना|song|background music/.test(low)) {
+  } else if (hasMusicNoun && isVolumeIntent) {
     const pctMatch = low.match(/(\d{1,3})\s*%/);
     if (pctMatch) {
       const clamped = Math.max(0, Math.min(100, Number(pctMatch[1])));
@@ -387,13 +827,23 @@ export function processCreativeAssistantCommand(
         beforeValue: `${project.music.volume}%`,
         afterValue: `${clamped}%`,
       });
+      expectations.push({
+        kind: clamped === 0 ? 'music_muted' : 'music_volume',
+        expectedValue: clamped,
+        description: `Music volume set to ${clamped}%`,
+      });
     } else if (/(kam|low|dheema|dhima|soft|quiet|down|halka|कम|धीमा)/.test(low)) {
-      nextMusicVol = Math.max(12, project.music.volume - 16);
+      nextMusicVol = Math.max(10, project.music.volume - 16);
       actions.push({
         id: `act-mvol-${Date.now()}`,
-        label: `Music volume set to ${nextMusicVol}%`,
+        label: `Music volume reduced to ${nextMusicVol}%`,
         beforeValue: `${project.music.volume}%`,
         afterValue: `${nextMusicVol}%`,
+      });
+      expectations.push({
+        kind: 'music_volume',
+        expectedValue: nextMusicVol,
+        description: `Music volume reduced to ${nextMusicVol}%`,
       });
     } else if (/(zyada|jada|badhao|badha|loud|up|tez|high|ज़्यादा|बढ़ा)/.test(low)) {
       nextMusicVol = Math.min(95, project.music.volume + 16);
@@ -403,21 +853,46 @@ export function processCreativeAssistantCommand(
         beforeValue: `${project.music.volume}%`,
         afterValue: `${nextMusicVol}%`,
       });
+      expectations.push({
+        kind: 'music_volume',
+        expectedValue: nextMusicVol,
+        description: `Music volume raised to ${nextMusicVol}%`,
+      });
     } else if (/(mute|band|off|chup|silence)/.test(low)) {
       nextMusicVol = 0;
       actions.push({
         id: `act-mvol-mute-${Date.now()}`,
-        label: 'Music volume muted (0%)',
+        label: 'Music muted (0%)',
         beforeValue: `${project.music.volume}%`,
         afterValue: '0%',
       });
+      expectations.push({
+        kind: 'music_muted',
+        expectedValue: 0,
+        description: 'Music muted',
+      });
     }
-    if (nextMusicVol !== undefined && project.music.source === 'none') {
-      failedParts.push(
-        lang === 'english'
-          ? 'Note: Music source is currently muted — choose a track in Music & Audio to hear it.'
-          : 'Note: Abhi koi music track selected nahi hai — sunne ke liye Music & Audio se track chunein.'
-      );
+    if (nextMusicVol !== undefined && project.music.source === 'none' && nextMusicVol > 0) {
+      return {
+        replyText:
+          lang === 'english'
+            ? 'No music track is attached to this reel yet. Pick one below or ask me to add mood music first.'
+            : 'Abhi is reel mein koi music track nahi laga hai. Pehle mood music lagane ke liye bolein ya neeche se ek track chunein.',
+        actionsApplied: [],
+        pendingProposals: [],
+        musicSearchResults: searchAndSelectBestMusic({
+          shayariText: project.shayariText,
+          emotion: project.emotion,
+          savedMusicTracks,
+        }).fallbackTracks.map((m) => ({
+          id: m.id,
+          title: m.title,
+          category: m.category,
+          bpm: m.bpm,
+          source: m.source,
+          reason: m.reason,
+        })),
+      };
     }
   }
 
@@ -487,20 +962,37 @@ export function processCreativeAssistantCommand(
       nextVisualEffects.glowBreathing = false;
       hasVisualEffectsChange = true;
       removedEffects.push('vfx:glowBreathing');
-      actions.push({ id: `act-gold-off-${Date.now()}`, label: 'Disabled Golden Glow breathing' });
+      actions.push({ id: `act-gold-off-${Date.now()}`, label: 'Disabled Golden Glow' });
+      expectations.push({
+        kind: 'visual_effect',
+        vfxKey: 'glowBreathing',
+        expectedValue: false,
+        description: 'Golden Glow disabled',
+      });
     } else {
       nextGlowColor = '#FBBF24';
       nextHighlightColor = '#FDE047';
-      if (/(glow|चमक|light|रोशनी|lagao)/.test(low)) {
-        nextAnimation = 'glow-breathing';
-        nextVisualEffects.glowBreathing = true;
-        hasVisualEffectsChange = true;
-        addedEffects.push('vfx:glowBreathing');
-      }
+      nextAnimation = 'glow-breathing';
+      nextVisualEffects.glowBreathing = true;
+      hasVisualEffectsChange = true;
+      addedEffects.push('vfx:glowBreathing');
       actions.push({
         id: `act-gold-${Date.now()}`,
-        label: 'Applied Golden Glow (#FBBF24)',
+        label: 'Applied Golden Glow',
       });
+      expectations.push(
+        {
+          kind: 'glow_color',
+          expectedValue: '#FBBF24',
+          description: 'Golden glow color applied',
+        },
+        {
+          kind: 'visual_effect',
+          vfxKey: 'glowBreathing',
+          expectedValue: true,
+          description: 'Golden Glow effect active',
+        }
+      );
     }
   } else if (/(pink|gulabi|गुलाबी)/.test(low) && !/rose petal|template/.test(low)) {
     nextGlowColor = '#F472B6';
@@ -789,8 +1281,8 @@ export function processCreativeAssistantCommand(
     );
   }
 
-  // 11B. Match Mood / Emotion
-  if (!nextEmotion && !particleMentioned) {
+  // 11B. Match Mood / Look Preset ("Romantic look do")
+  if (!nextEmotion && !particleMentioned && !hasMusicNoun) {
     const emotionKeys: ReelEmotion[] = [
       'romantic',
       'sad',
@@ -831,11 +1323,33 @@ export function processCreativeAssistantCommand(
         nextEmotion = em;
         triggerReplan = true;
         const preset = EMOTION_PRESETS[em];
+        // Also select compatible mood music when user has not uploaded a custom track
+        if (project.music.source !== 'uploaded') {
+          const moodMusic = searchAndSelectBestMusic({
+            emotion: em,
+            preferredCategory: preset.musicCategory,
+            shayariText: project.shayariText,
+            savedMusicTracks,
+          });
+          if (moodMusic.bestMatch) {
+            nextMusicState = buildProjectMusicFromSelection({
+              selection: moodMusic.bestMatch,
+              durationSec: project.duration,
+              baseMusic: project.music,
+              hasVoiceover: project.voiceover.source !== 'none',
+            });
+          }
+        }
         actions.push({
           id: `act-emstyle-${Date.now()}`,
-          label: `Mood set to ${preset.label} (${preset.particleType.replace('-', ' ')})`,
+          label: `Applied ${preset.label} look${nextMusicState ? ` with "${nextMusicState.title}"` : ''}`,
           beforeValue: project.emotion || 'romantic',
           afterValue: em,
+        });
+        expectations.push({
+          kind: 'look_preset',
+          expectedValue: em,
+          description: `${preset.label} look & timeline applied`,
         });
         break;
       }
@@ -845,16 +1359,19 @@ export function processCreativeAssistantCommand(
       nextParticle = 'rose-petals';
       addedEffects.push('particle:rose-petals');
       actions.push({ id: `act-part-rose-${Date.now()}`, label: 'Added Rose Petals particles' });
+      expectations.push({ kind: 'particle_type', expectedValue: 'rose-petals', description: 'Rose Petals particles' });
     } else if (/rain/.test(low)) {
       nextParticle = 'rain';
       addedEffects.push('particle:rain');
       actions.push({ id: `act-part-rain-${Date.now()}`, label: 'Added Rain Streaks particles' });
+      expectations.push({ kind: 'particle_type', expectedValue: 'rain', description: 'Rain particles' });
     }
   }
 
-  // 11C. Background / backdrop / look change command (e.g. "Background change karo", "Backdrop badlo")
+  // 11C. Visual slide background change (never fires on "Background music change karo")
   if (
     !nextTemplateId &&
+    !hasMusicNoun &&
     /(background|backdrop|pichhe|wallpaper|bg)\b/.test(low) &&
     /(change|badal|badlo|new|naya|doosra|dusra|update|switch|karo|kardo)/.test(low)
   ) {
@@ -864,8 +1381,8 @@ export function processCreativeAssistantCommand(
     if (hasCustomMedia) {
       failedParts.push(
         lang === 'english'
-          ? 'You have custom uploaded media on your slides. To replace it safely without losing your upload, pick or upload a new background in Templates & Effects.'
-          : 'Aapki reel mein abhi aapki custom photo/video lagi hai — bina puche usse replace karne ke bajay aap Templates & Effects tab se naya background chunein ya upload karein.'
+          ? 'You have custom uploaded media on your slides. Pick or upload a new background in Templates & Effects so your upload is not overwritten.'
+          : 'Aapki reel mein abhi custom photo/video lagi hai — Templates & Effects tab se naya background chunein ya upload karein.'
       );
     } else {
       const targetEmotion = nextEmotion ?? project.emotion ?? 'romantic';
@@ -881,6 +1398,11 @@ export function processCreativeAssistantCommand(
           label: `Background updated to "${chosenTpl.name}"`,
           beforeValue: project.reelTemplate || 'ai-auto',
           afterValue: chosenTpl.id,
+        });
+        expectations.push({
+          kind: 'background_slide',
+          expectedValue: chosenTpl.id,
+          description: `Background updated to ${chosenTpl.name}`,
         });
       }
     }
@@ -957,6 +1479,7 @@ export function processCreativeAssistantCommand(
       nextSlides = [slide];
     }
 
+    const activeMusic = nextMusicState ?? prev.music;
     let updated: ReelProject = {
       ...prev,
       duration,
@@ -975,9 +1498,9 @@ export function processCreativeAssistantCommand(
         nextTransition ??
         (tplDef ? tplDef.transition : triggerReplan ? preset.transition : prev.globalTransition),
       music: {
-        ...prev.music,
-        volume: nextMusicVol ?? prev.music.volume,
-        autoDuckWhenVoicePlays: nextAutoDuck ?? prev.music.autoDuckWhenVoicePlays,
+        ...activeMusic,
+        volume: nextMusicVol ?? activeMusic.volume,
+        autoDuckWhenVoicePlays: nextAutoDuck ?? activeMusic.autoDuckWhenVoicePlays,
       },
       voiceover: {
         ...prev.voiceover,
@@ -1117,6 +1640,7 @@ export function processCreativeAssistantCommand(
   return {
     replyText,
     projectUpdater,
+    actionExpectations: expectations,
     actionsApplied: actions,
     pendingProposals: [],
     failedParts,
@@ -1313,6 +1837,7 @@ export function buildNewReelDraftFromShayari(params: {
   preferences: CreativePreferencesState;
   individualMemory?: IndividualCreativeMemory | null;
   globalIntelligence?: GlobalCreativeIntelligence | null;
+  savedMusicTracks?: SavedMusicTrackItem[];
   uid?: string | null;
 }): ReelProject {
   const fullText = params.lines.trim();
@@ -1346,12 +1871,33 @@ export function buildNewReelDraftFromShayari(params: {
         ? params.preferences.preferredAnimation
         : templateDef.animation;
 
+  const musicOutcome = searchAndSelectBestMusic({
+    shayariText: fullText,
+    emotion: chosenEmotion,
+    preferredCategory: memoryRec.recommendedMusicCategory || emotionPreset.musicCategory,
+    savedMusicTracks: params.savedMusicTracks,
+  });
+  const selectedMatch = musicOutcome.bestMatch || musicOutcome.fallbackTracks[0] || null;
+  const initialMusicVolume = params.preferences.learningEnabled
+    ? params.preferences.preferredMusicVolume
+    : emotionPreset.suggestedMusicVolume;
+  const resolvedMusic = selectedMatch
+    ? buildProjectMusicFromSelection({
+        selection: selectedMatch,
+        durationSec: blank.duration,
+        baseMusic: blank.music,
+        volumeOverride: initialMusicVolume,
+        hasVoiceover: false,
+      })
+    : blank.music;
+
   const scenes = buildRuleBasedScenePlan({
     shayariText: fullText,
     durationSec: blank.duration,
     overrideEmotion: chosenEmotion,
     useAutoPerLine: true,
     preferences: params.preferences,
+    beatTimes: resolvedMusic.beatTimes,
   });
   const cues = scenePlanToSubtitleCues(scenes, blank.duration);
   const kineticPlan = buildKineticTypographyPlan({
@@ -1359,15 +1905,6 @@ export function buildNewReelDraftFromShayari(params: {
     durationSec: blank.duration,
     overrideEmotion: chosenEmotion,
   });
-
-  const matchingTrack =
-    ROYALTY_FREE_LIBRARY.find(
-      (t) => t.category.toLowerCase() === emotionPreset.musicCategory.toLowerCase()
-    ) ||
-    ROYALTY_FREE_LIBRARY.find(
-      (t) => t.category.toLowerCase() === chosenEmotion.toLowerCase()
-    ) ||
-    ROYALTY_FREE_LIBRARY[0];
 
   const hasDevanagari = /[\u0900-\u097F]/.test(fullText);
   const resolvedFont: HindiSubtitleFont = hasDevanagari
@@ -1416,22 +1953,7 @@ export function buildNewReelDraftFromShayari(params: {
     scenePlan: scenes,
     kineticPlan,
     subtitles: cues,
-    music: matchingTrack
-      ? {
-          ...blank.music,
-          source: 'library',
-          trackId: matchingTrack.id,
-          title: matchingTrack.title,
-          category: matchingTrack.category,
-          detectedBpm: matchingTrack.bpm,
-          sourceLabel: matchingTrack.sourceLabel,
-          licenseInfo: matchingTrack.licenseInfo,
-          attribution: matchingTrack.attribution,
-          volume: params.preferences.learningEnabled
-            ? params.preferences.preferredMusicVolume
-            : emotionPreset.suggestedMusicVolume,
-        }
-      : blank.music,
+    music: resolvedMusic,
     subtitleStyle: {
       ...blank.subtitleStyle,
       fontFamily: resolvedFont,
@@ -1857,105 +2379,61 @@ export async function processCompanionMessage(
     }
   }
 
-  // 5. Music Discovery & Suggestions (YouTube Data API when configured + Search Links + Built-in Tracks)
-  const asksMusicRecommendation =
+  // 5. Pure Music Advice Questions (does NOT intercept lagao / chahiye / select / change / search commands)
+  const asksMusicAdviceOnly =
     /(music|gaana|song|youtube|bgm)/.test(low) &&
-    /(suggest|recommend|kaunsa|which|chahiye|best|dhund|search|find|fit|suit|batao)/.test(low) &&
-    !/(kam karo|badhao|volume|mute|neeche)/.test(low);
-
-  if (asksMusicRecommendation) {
-    const detected = detectEmotionFromText(
-      ctx.project.shayariText || input,
-      ctx.project.emotion || 'romantic'
+    /(suggest|recommend|kaunsa|which|fit|suit|batao)/.test(low) &&
+    !/(lagao|laga|apply|select|choose|pick|set|chahiye|change|badlo|badal|search|find|dhund|kam karo|badhao|volume|mute|neeche)/.test(
+      low
     );
-    const activeEmotion = ctx.project.emotion || detected.emotion;
-    const preset = EMOTION_PRESETS[activeEmotion] || EMOTION_PRESETS.romantic;
-    const hint = getMusicInstrumentsAndBpmHint(activeEmotion);
 
-    // Matching built-in studio track
-    const matchingStudioTracks = ROYALTY_FREE_LIBRARY.filter(
-      (t) =>
-        t.category.toLowerCase() === preset.musicCategory.toLowerCase() ||
-        t.category.toLowerCase() === activeEmotion.toLowerCase()
-    );
-    const topStudioTrack = matchingStudioTracks[0] || ROYALTY_FREE_LIBRARY[0];
-
-    const links: AssistantMusicLink[] = [];
-    let ytApiNote = '';
-
-    try {
-      const ytRes = await apiFetch(
-        `/api/youtube/search?q=${encodeURIComponent(hint.searchQuery)}`
-      );
-      if (ytRes.ok) {
-        const ytData = (await ytRes.json()) as {
-          configured?: boolean;
-          searchUrl?: string;
-          audioLibraryUrl?: string;
-          items?: Array<{ videoId: string; title: string; channelTitle: string; url: string }>;
-        };
-        if (ytData.configured && ytData.items && ytData.items.length > 0) {
-          for (const item of ytData.items.slice(0, 3)) {
-            links.push({
-              title: item.title,
-              url: item.url,
-              subtitle: `YouTube · ${item.channelTitle}`,
-              kind: 'youtube-video',
-            });
-          }
-        } else if (ytData.searchUrl) {
-          ytApiNote = hinglish
-            ? 'Direct YouTube search link neeche diya hai (MP4 export ke liye Music & Audio tab mein apna licensed MP3 upload karein ya built-in studio track lagayein).'
-            : 'Direct YouTube search link is attached below (for MP4 export, upload an authorized MP3/WAV or apply a built-in ReelSuno track).';
-        }
-        if (ytData.searchUrl) {
-          links.push({
-            title: `Search YouTube: ${activeEmotion} Shayari Instrumental`,
-            url: ytData.searchUrl,
-            subtitle: 'Opens YouTube Search',
-            kind: 'youtube-search',
-          });
-        }
-      }
-    } catch {
-      links.push({
-        title: `Search YouTube: ${activeEmotion} Shayari Instrumental`,
-        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(hint.searchQuery)}`,
-        subtitle: 'Opens YouTube Search',
-        kind: 'youtube-search',
-      });
-    }
-
-    links.push({
-      title: 'YouTube Audio Library (Licensed MP3s)',
-      url: 'https://www.youtube.com/audiolibrary',
-      subtitle: 'Official creator music library',
-      kind: 'youtube-audio-library',
+  if (asksMusicAdviceOnly) {
+    const outcome = searchAndSelectBestMusic({
+      query: input,
+      shayariText: ctx.project.shayariText,
+      emotion: ctx.project.emotion,
+      savedMusicTracks: ctx.savedMusicTracks,
     });
-
-    const savedMatch = ctx.savedMusicTracks.find(
-      (t) => t.mood.toLowerCase() === preset.musicCategory.toLowerCase()
-    );
-
-    const text = hinglish
-      ? `Aapki "${preset.label} (${preset.labelHindi})" mood shayari ke liye ${hint.instruments} (${hint.bpmRange}) sabse behtar fit rahega.\n\nStudio Ready Track: "${topStudioTrack.title}" (${topStudioTrack.bpm} BPM)${savedMatch ? ` · Saved Library: "${savedMatch.title}"` : ''}${ytApiNote ? `\n${ytApiNote}` : ''}`
-      : `For your ${preset.label} Shayari, ${hint.instruments} around ${hint.bpmRange} fits best.\n\nBuilt-in Ready Track: "${topStudioTrack.title}" (${topStudioTrack.bpm} BPM)${savedMatch ? ` · From your saved library: "${savedMatch.title}"` : ''}${ytApiNote ? `\n${ytApiNote}` : ''}`;
+    const topMatch = outcome.bestMatch || outcome.fallbackTracks[0];
+    const hint = getMusicInstrumentsAndBpmHint(ctx.project.emotion || 'romantic');
 
     return {
-      replyText: text,
+      replyText: hinglish
+        ? `Aapki Shayari ke liye "${topMatch.title}" (${topMatch.category}, ${topMatch.bpm} BPM · ${hint.instruments}) achha rahega.`
+        : `For your Shayari, "${topMatch.title}" (${topMatch.category}, ${topMatch.bpm} BPM · ${hint.instruments}) is a great match.`,
       actionsApplied: [],
       pendingProposals: [],
-      musicLinks: links,
-      suggestedAction: {
-        id: `sug-music-${Date.now()}`,
-        label: `Use "${topStudioTrack.title}" in Reel`,
-        summary: `${topStudioTrack.category} · ${topStudioTrack.bpm} BPM`,
-        commandText: `apply studio track ${topStudioTrack.id}`,
-      },
+      musicSearchResults: (outcome.matches.length > 0 ? outcome.matches : outcome.fallbackTracks)
+        .slice(0, 4)
+        .map((m) => ({
+          id: m.id,
+          title: m.title,
+          category: m.category,
+          bpm: m.bpm,
+          source: m.source,
+          reason: m.reason,
+        })),
     };
   }
 
-  // 6. Context-Aware Critique & Recommendations ("Meri shayari ke liye kya achha rahega?")
+  // 6. Execute deterministic editor, music, effect, glow, background & look commands FIRST (with verification expectations)
+  const cmdRes = processCreativeAssistantCommand(
+    input,
+    ctx.project,
+    ctx.preferences,
+    ctx.currentTime,
+    ctx.savedMusicTracks
+  );
+
+  if (
+    cmdRes.actionsApplied.length > 0 ||
+    (cmdRes.musicSearchResults && cmdRes.musicSearchResults.length > 0) ||
+    (cmdRes.failedParts && cmdRes.failedParts.length > 0)
+  ) {
+    return cmdRes;
+  }
+
+  // 7. Pure Critique & Recommendations ("Meri shayari ke liye kya achha rahega?")
   const asksRecommendation =
     /(kya achha|kaunsa template|kaisa lag|improve|recommend|suggest|kya lagau|kya suit|best for my|review)/.test(
       low
@@ -1966,70 +2444,30 @@ export async function processCompanionMessage(
     if (!shayari) {
       return {
         replyText: hinglish
-          ? 'Pehle Shayari Reel Maker mein apni shayari likhein — phir main uska mood padhkar exact template, background, text animation aur music recommend karunga.'
-          : 'Write or paste your Shayari in Shayari Reel Maker first, and I will analyze its emotion to recommend the best template, animation, and music.',
+          ? 'Pehle Shayari Reel Maker mein apni Shayari likhein — phir main sahi look aur music suggest karunga.'
+          : 'Write or paste your Shayari in Shayari Reel Maker first, and I can suggest the best look and music.',
         actionsApplied: [],
         pendingProposals: [],
       };
     }
 
     const detected = detectEmotionFromText(shayari, ctx.project.emotion || 'romantic');
-    const emotion = detected.emotion;
-    const preset = EMOTION_PRESETS[emotion] || EMOTION_PRESETS.romantic;
-    const memRec = resolveMemoryAwareDirectorRecommendations({
-      shayariText: shayari,
-      explicitEmotion: emotion,
-      learningEnabled: ctx.preferences.learningEnabled,
-      individualMemory: ctx.individualMemory,
-      globalIntelligence: ctx.globalIntelligence,
-    });
-    const bestTpl = getBuiltInTemplateById(
-      memRec.recommendedTemplateId || 'ai-auto',
-      emotion
-    );
-    const chosenAnim =
-      memRec.recommendedAnimation &&
-      !memRec.avoidEffects.includes(`anim:${memRec.recommendedAnimation}`)
-        ? memRec.recommendedAnimation
-        : preset.animation;
-    const musicHint = getMusicInstrumentsAndBpmHint(emotion);
-
-    const hasVoice = ctx.project.voiceover.source !== 'none';
-    const voiceTip = hasVoice
-      ? hinglish
-        ? `Aapki voice uploaded hai, isliye music ko voice ke neeche (${Math.min(34, ctx.project.music.volume)}%) aur auto-ducking on rakhna best rahega.`
-        : `Since your voiceover is attached, keeping auto-ducking on with soft music (${Math.min(34, ctx.project.music.volume)}%) keeps the poetry crisp.`
-      : '';
-
-    const reply = hinglish
-      ? `Is shayari ke liye "${preset.label}" feel aur "${bestTpl.name}" look kaafi suit karega, saath mein ${musicHint.instruments} (${musicHint.bpmRange}) achha chalega.${hasVoice ? ' Aapki voice hai isliye music soft rakhna sahi rahega.' : ''}`
-      : `A "${preset.label}" look with "${bestTpl.name}" and ${musicHint.instruments} fits your Shayari well.${hasVoice ? ' Since you have voiceover, keeping music soft works best.' : ''}`;
+    const preset = EMOTION_PRESETS[detected.emotion] || EMOTION_PRESETS.romantic;
+    const bestTpl = getBuiltInTemplateById('ai-auto', detected.emotion);
+    const musicHint = getMusicInstrumentsAndBpmHint(detected.emotion);
 
     return {
-      replyText: reply,
+      replyText: hinglish
+        ? `Is Shayari ke liye "${preset.label}" feel, "${bestTpl.name}" look aur ${musicHint.instruments} achha chalega. Aap chaho toh bolo "${preset.label} look do" — main turant apply kar dunga.`
+        : `A "${preset.label}" look with "${bestTpl.name}" and ${musicHint.instruments} fits your Shayari well. Just say "Apply ${preset.label} look" whenever you want me to set it up.`,
       actionsApplied: [],
       pendingProposals: [],
-      suggestedAction: {
-        id: `sug-dir-${Date.now()}`,
-        label: `Apply "${bestTpl.name}"`,
-        summary: `${preset.label}`,
-        commandText: [`apply ${bestTpl.name}`, hasVoice ? 'music ko voice ke neeche rakho' : '']
-          .filter(Boolean)
-          .join(' and '),
-      },
     };
   }
 
-  // 7. Deterministic ReelSuno editor commands before falling back to AI / status notice
-  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
-
-  // 8. If an external AI provider (Gemini / OpenAI) is configured (or woke up), run genuine backend conversational AI
+  // 8. If an external AI provider (Gemini / OpenAI) is configured, run genuine backend conversational AI
   if (ctx.capabilities.aiProviderConfigured) {
     return await callBackendConversationalAssistant(input, ctx, lang);
-  }
-
-  if (cmdRes.actionsApplied.length > 0 || (cmdRes.failedParts && cmdRes.failedParts.length > 0)) {
-    return cmdRes;
   }
 
   // 9. Website & Feature Knowledge Questions
@@ -2103,6 +2541,7 @@ export function applyStructuredActionsToProject(
   options?: { allowShayariOverwrite?: boolean }
 ): {
   projectUpdater?: (prev: ReelProject) => ReelProject;
+  actionExpectations: ActionExpectation[];
   actionsApplied: AssistantActionApplied[];
   failedParts: string[];
   addedEffects: string[];
@@ -2116,10 +2555,11 @@ export function applyStructuredActionsToProject(
   };
 } {
   if (!Array.isArray(actionsList) || actionsList.length === 0) {
-    return { actionsApplied: [], failedParts: [], addedEffects: [], removedEffects: [] };
+    return { actionExpectations: [], actionsApplied: [], failedParts: [], addedEffects: [], removedEffects: [] };
   }
 
   const actionsApplied: AssistantActionApplied[] = [];
+  const actionExpectations: ActionExpectation[] = [];
   const failedParts: string[] = [];
   const addedEffects: string[] = [];
   const removedEffects: string[] = [];
@@ -2146,6 +2586,11 @@ export function applyStructuredActionsToProject(
         actionsApplied.push({
           id: `ai-tpl-${Date.now()}-${actionsApplied.length}`,
           label: tpl ? `Applied "${tpl.name}" template` : 'Switched to AI Auto template',
+        });
+        actionExpectations.push({
+          kind: 'template',
+          expectedValue: (act.templateId as ReelTemplateId) || 'ai-auto',
+          description: tpl ? `Template "${tpl.name}"` : 'AI Auto template',
         });
         updaters.push((prev) => {
           const chosenEmotion = tpl ? tpl.emotion : prev.emotion || 'romantic';
@@ -2202,6 +2647,11 @@ export function applyStructuredActionsToProject(
           id: `ai-em-${Date.now()}-${actionsApplied.length}`,
           label: `Mood set to ${preset.label}`,
         });
+        actionExpectations.push({
+          kind: 'emotion',
+          expectedValue: act.emotion,
+          description: `Mood ${preset.label}`,
+        });
         updaters.push((prev) => ({
           ...prev,
           emotion: act.emotion,
@@ -2232,6 +2682,10 @@ export function applyStructuredActionsToProject(
           actionsApplied.push({
             id: `ai-lanim-${Date.now()}-${actionsApplied.length}`,
             label: `Line ${act.lineIndex + 1} animation set to ${act.animation}`,
+          });
+          actionExpectations.push({
+            kind: 'timeline_sync',
+            description: `Line ${act.lineIndex + 1} animation`,
           });
           const idxTarget = act.lineIndex;
           const anim = act.animation;
@@ -2275,6 +2729,11 @@ export function applyStructuredActionsToProject(
             id: `ai-anim-${Date.now()}-${actionsApplied.length}`,
             label: `Text animation set to ${anim}`,
           });
+          actionExpectations.push({
+            kind: 'text_animation',
+            expectedValue: anim,
+            description: `Animation ${anim}`,
+          });
           updaters.push((prev) => ({
             ...prev,
             subtitleStyle: { ...prev.subtitleStyle, animation: anim },
@@ -2287,6 +2746,7 @@ export function applyStructuredActionsToProject(
         if (!act.fontFamily) break;
         const fnt = act.fontFamily;
         actionsApplied.push({ id: `ai-fnt-${Date.now()}-${actionsApplied.length}`, label: `Font set to ${fnt}` });
+        actionExpectations.push({ kind: 'font_family', expectedValue: fnt, description: `Font ${fnt}` });
         updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, fontFamily: fnt } }));
         break;
       }
@@ -2295,12 +2755,20 @@ export function applyStructuredActionsToProject(
         if (typeof act.fontSize !== 'number') break;
         const fs = act.fontSize;
         actionsApplied.push({ id: `ai-fs-${Date.now()}-${actionsApplied.length}`, label: `Text size set to ${fs}px` });
+        actionExpectations.push({ kind: 'font_size', expectedValue: fs, description: `Font size ${fs}px` });
         updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, fontSize: fs } }));
         break;
       }
 
       case 'set_colors': {
         actionsApplied.push({ id: `ai-col-${Date.now()}-${actionsApplied.length}`, label: 'Updated text glow & highlight colors' });
+        if (act.glowColor) {
+          actionExpectations.push({
+            kind: 'glow_color',
+            expectedValue: act.glowColor,
+            description: `Glow color ${act.glowColor}`,
+          });
+        }
         updaters.push((prev) => ({
           ...prev,
           subtitleStyle: {
@@ -2316,10 +2784,33 @@ export function applyStructuredActionsToProject(
       case 'set_visual_effects': {
         actionsApplied.push({ id: `ai-vfx-${Date.now()}-${actionsApplied.length}`, label: 'Updated visual effects' });
         for (const k of ['lightSweep', 'textReflection', 'lensFlare', 'lightRays', 'glowBreathing'] as const) {
-          if (act[k] === true) addedEffects.push(`vfx:${k}`);
-          if (act[k] === false) removedEffects.push(`vfx:${k}`);
+          if (act[k] === true) {
+            addedEffects.push(`vfx:${k}`);
+            actionExpectations.push({
+              kind: 'visual_effect',
+              vfxKey: k,
+              expectedValue: true,
+              description: `Enable ${k}`,
+            });
+          }
+          if (act[k] === false) {
+            removedEffects.push(`vfx:${k}`);
+            actionExpectations.push({
+              kind: 'visual_effect',
+              vfxKey: k,
+              expectedValue: false,
+              description: `Disable ${k}`,
+            });
+          }
         }
-        if (act.particleType) addedEffects.push(`particle:${act.particleType}`);
+        if (act.particleType) {
+          addedEffects.push(`particle:${act.particleType}`);
+          actionExpectations.push({
+            kind: 'particle_type',
+            expectedValue: act.particleType,
+            description: `Particles ${act.particleType}`,
+          });
+        }
         updaters.push((prev) => ({
           ...prev,
           ...(act.particleType ? { particleType: act.particleType } : {}),
@@ -2346,21 +2837,32 @@ export function applyStructuredActionsToProject(
               id: `ai-trk-${Date.now()}-${actionsApplied.length}`,
               label: `Music set to ${track.title}`,
             });
-            updaters.push((prev) => ({
-              ...prev,
-              music: {
-                ...prev.music,
-                source: 'library',
-                trackId: track.id,
-                title: track.title,
-                category: track.category,
-                detectedBpm: track.bpm,
-                sourceLabel: track.sourceLabel,
-                licenseInfo: track.licenseInfo,
-                attribution: track.attribution,
-                uploadedDataUrl: undefined,
-              },
-            }));
+            actionExpectations.push({
+              kind: 'music_track',
+              expectedValue: track.id,
+              description: `Track "${track.title}"`,
+            });
+            updaters.push((prev) => {
+              const builtMusic = buildProjectMusicFromSelection({
+                selection: {
+                  source: 'library',
+                  id: track.id,
+                  title: track.title,
+                  category: track.category,
+                  bpm: track.bpm,
+                  score: 100,
+                  reason: track.description,
+                  libraryTrack: track,
+                },
+                baseMusic: prev.music,
+                durationSec: prev.duration,
+                hasVoiceover: prev.voiceover.source !== 'none' && Boolean(prev.voiceover.audioDataUrl),
+              });
+              return {
+                ...prev,
+                music: builtMusic,
+              };
+            });
           }
         }
         if (typeof act.musicVolume === 'number') {
@@ -2370,6 +2872,11 @@ export function applyStructuredActionsToProject(
             actionsApplied.push({
               id: `ai-mvol-${Date.now()}-${actionsApplied.length}`,
               label: `Music volume set to ${act.musicVolume}%`,
+            });
+            actionExpectations.push({
+              kind: 'music_volume',
+              expectedValue: act.musicVolume,
+              description: `Music volume ${act.musicVolume}%`,
             });
             const mv = act.musicVolume;
             updaters.push((prev) => ({ ...prev, music: { ...prev.music, volume: mv } }));
@@ -2384,6 +2891,11 @@ export function applyStructuredActionsToProject(
                 id: `ai-vvol-${Date.now()}-${actionsApplied.length}`,
                 label: `Voice volume set to ${act.voiceVolume}%`,
               });
+              actionExpectations.push({
+                kind: 'voice_volume',
+                expectedValue: act.voiceVolume,
+                description: `Voice volume ${act.voiceVolume}%`,
+              });
               const vv = act.voiceVolume;
               updaters.push((prev) => ({ ...prev, voiceover: { ...prev.voiceover, volume: vv } }));
             }
@@ -2391,6 +2903,11 @@ export function applyStructuredActionsToProject(
               actionsApplied.push({
                 id: `ai-duck-${Date.now()}-${actionsApplied.length}`,
                 label: act.autoDuck ? 'Auto-ducking enabled' : 'Auto-ducking disabled',
+              });
+              actionExpectations.push({
+                kind: 'auto_duck',
+                expectedValue: act.autoDuck,
+                description: 'Auto-duck setting',
               });
               const duck = act.autoDuck;
               updaters.push((prev) => ({ ...prev, music: { ...prev.music, autoDuckWhenVoicePlays: duck } }));
@@ -2404,6 +2921,7 @@ export function applyStructuredActionsToProject(
         if (!act.duration) break;
         const dur = act.duration;
         actionsApplied.push({ id: `ai-dur-${Date.now()}-${actionsApplied.length}`, label: `Duration set to ${dur}s` });
+        actionExpectations.push({ kind: 'duration', expectedValue: dur, description: `Duration ${dur}s` });
         updaters.push((prev) => {
           if (!prev.shayariText.trim()) return { ...prev, duration: dur };
           const scenes = buildRuleBasedScenePlan({
@@ -2426,6 +2944,7 @@ export function applyStructuredActionsToProject(
         if (!act.transition) break;
         const tr = act.transition;
         actionsApplied.push({ id: `ai-tr-${Date.now()}-${actionsApplied.length}`, label: `Transition set to ${tr}` });
+        actionExpectations.push({ kind: 'transition', expectedValue: tr, description: `Transition ${tr}` });
         updaters.push((prev) => ({
           ...prev,
           globalTransition: tr,
@@ -2438,6 +2957,7 @@ export function applyStructuredActionsToProject(
         if (!act.textAlign) break;
         const al = act.textAlign;
         actionsApplied.push({ id: `ai-al-${Date.now()}-${actionsApplied.length}`, label: `Alignment set to ${al}` });
+        actionExpectations.push({ kind: 'text_align', expectedValue: al, description: `Alignment ${al}` });
         updaters.push((prev) => ({ ...prev, subtitleStyle: { ...prev.subtitleStyle, textAlign: al } }));
         break;
       }
@@ -2456,6 +2976,7 @@ export function applyStructuredActionsToProject(
           break;
         }
         actionsApplied.push({ id: `ai-sh-${Date.now()}-${actionsApplied.length}`, label: 'Updated active reel Shayari' });
+        actionExpectations.push({ kind: 'timeline_sync', description: 'Shayari timeline sync' });
         updaters.push((prev) => {
           const nextText = act.lines!;
           const scenes = buildRuleBasedScenePlan({
@@ -2489,7 +3010,7 @@ export function applyStructuredActionsToProject(
   }
 
   if (updaters.length === 0) {
-    return { actionsApplied: [], failedParts, addedEffects, removedEffects, pendingShayariDraft };
+    return { actionExpectations: [], actionsApplied: [], failedParts, addedEffects, removedEffects, pendingShayariDraft };
   }
 
   const projectUpdater = (prev: ReelProject): ReelProject => {
@@ -2502,6 +3023,7 @@ export function applyStructuredActionsToProject(
 
   return {
     projectUpdater,
+    actionExpectations,
     actionsApplied,
     failedParts,
     addedEffects,
@@ -2634,6 +3156,7 @@ async function callBackendConversationalAssistant(
     return {
       replyText,
       projectUpdater: applied.projectUpdater,
+      actionExpectations: applied.actionExpectations,
       actionsApplied: applied.actionsApplied,
       pendingProposals: [],
       failedParts: applied.failedParts,

@@ -47,6 +47,10 @@ import {
 } from '../../lib/creativeDirector';
 import { buildKineticTypographyPlan } from '../../lib/kineticDirector';
 import { resolveMemoryAwareDirectorRecommendations } from '../../lib/learningEngine';
+import {
+  buildProjectMusicFromSelection,
+  searchAndSelectBestMusic,
+} from '../../lib/musicEngine';
 import { ORIGINAL_STARTER_SHAYARI, SHAYARI_THEMES } from '../../lib/sampleTemplates';
 
 interface ShayariVisualMakerSectionProps {
@@ -172,13 +176,46 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
           ? preferences.preferredAnimation
           : emotionPreset.animation;
 
+    const shouldPickLibraryTrack =
+      project.music.source === 'none' || project.music.source === 'library';
+    const hasVoiceTrack =
+      project.voiceover.source !== 'none' && Boolean(project.voiceover.audioDataUrl);
+    const preferredMusicCategory = memoryRec.recommendedMusicCategory;
+    const pickedMusicMatch = shouldPickLibraryTrack
+      ? searchAndSelectBestMusic({
+          query: preferredMusicCategory || chosenEmotion,
+          shayariText: text,
+          emotion: chosenEmotion,
+        }).bestMatch
+      : null;
+    const resolvedMusic = pickedMusicMatch
+      ? buildProjectMusicFromSelection({
+          selection: pickedMusicMatch,
+          baseMusic: project.music,
+          durationSec: dur,
+          hasVoiceover: hasVoiceTrack,
+          volumeOverride: preferences.learningEnabled
+            ? preferences.preferredMusicVolume
+            : memoryRec.recommendedMusicVolume ?? emotionPreset.suggestedMusicVolume,
+        })
+      : {
+          ...project.music,
+          category:
+            project.music.source === 'library' && memoryRec.recommendedMusicCategory
+              ? memoryRec.recommendedMusicCategory
+              : project.music.category,
+          volume: preferences.learningEnabled
+            ? preferences.preferredMusicVolume
+            : memoryRec.recommendedMusicVolume ?? emotionPreset.suggestedMusicVolume,
+        };
+
     const scenes = buildRuleBasedScenePlan({
       shayariText: text,
       durationSec: dur,
       overrideEmotion: activeMoodChoice === 'auto' ? undefined : chosenEmotion,
       useAutoPerLine: activeMoodChoice === 'auto' ? autoPerLine : false,
       preferences,
-      beatTimes: project.music.beatTimes,
+      beatTimes: resolvedMusic.beatTimes || project.music.beatTimes,
       speechSegments: project.voiceover.detectedSegments,
     });
 
@@ -247,16 +284,7 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
         scenePlan: scenes,
         kineticPlan,
         subtitles: cues,
-        music: {
-          ...project.music,
-          category:
-            project.music.source === 'library' && memoryRec.recommendedMusicCategory
-              ? memoryRec.recommendedMusicCategory
-              : project.music.category,
-          volume: preferences.learningEnabled
-            ? preferences.preferredMusicVolume
-            : memoryRec.recommendedMusicVolume ?? emotionPreset.suggestedMusicVolume,
-        },
+        music: resolvedMusic,
         subtitleStyle: {
           ...project.subtitleStyle,
           fontFamily: preferences.learningEnabled

@@ -8,6 +8,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Music,
   Paperclip,
   Plus,
   RotateCcw,
@@ -35,7 +36,13 @@ import type {
   ServerCapabilityStatus,
   UserFeedbackItem,
 } from '../../types/reel';
-import { type CompanionContext, processCompanionMessage } from '../../lib/assistantEngine';
+import {
+  type ActionExpectation,
+  type CompanionContext,
+  type VerifiedActionResult,
+  executeAndVerifyProjectUpdate,
+  processCompanionMessage,
+} from '../../lib/assistantEngine';
 import {
   analyzeMusicBuffer,
   analyzeVoiceBuffer,
@@ -47,6 +54,10 @@ import { buildKineticTypographyPlan } from '../../lib/kineticDirector';
 interface CreativeAssistantSectionProps {
   project: ReelProject;
   onUpdateProject: (updater: (prev: ReelProject) => ReelProject) => void;
+  onApplyVerifiedUpdate?: (
+    updater: (prev: ReelProject) => ReelProject,
+    expectations?: ActionExpectation[]
+  ) => VerifiedActionResult;
   preferences: CreativePreferencesState;
   individualMemory?: IndividualCreativeMemory | null;
   globalIntelligence?: GlobalCreativeIntelligence | null;
@@ -76,7 +87,9 @@ interface CreativeAssistantSectionProps {
   onDeleteConversation: (conversationId: string) => void;
   onUpdateActiveMessages: (messages: AssistantChatMessage[]) => void;
   onNavigateSection?: (section: DashboardSection) => void;
-  onCreateReelFromShayari?: (draft: AssistantShayariDraft) => Promise<void> | void;
+  onCreateReelFromShayari?: (
+    draft: AssistantShayariDraft
+  ) => Promise<ReelProject | null | void> | ReelProject | null | void;
   onCapabilitiesDetected?: (capabilities: ServerCapabilityStatus) => void;
 }
 
@@ -122,6 +135,7 @@ const MAX_AUDIO_FILE_BYTES = 18 * 1024 * 1024;
 export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> = ({
   project,
   onUpdateProject,
+  onApplyVerifiedUpdate,
   preferences,
   individualMemory,
   globalIntelligence,
@@ -161,6 +175,7 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
 
   const [appliedSuggestionIds, setAppliedSuggestionIds] = useState<Record<string, boolean>>({});
   const [appliedDraftIds, setAppliedDraftIds] = useState<Record<string, boolean>>({});
+  const [appliedMusicIds, setAppliedMusicIds] = useState<Record<string, boolean>>({});
   const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null);
 
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -297,34 +312,48 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
 
       const res = await processCompanionMessage(trimmed, ctx);
       const assistantMsgId = `asst-${Date.now() + 1}`;
-
-      const assistantMsg: AssistantChatMessage = {
-        id: assistantMsgId,
-        role: 'assistant',
-        text: res.replyText,
-        actionsApplied: res.actionsApplied.length > 0 ? res.actionsApplied : undefined,
-        pendingProposals: res.pendingProposals.length > 0 ? res.pendingProposals : undefined,
-        musicLinks: res.musicLinks,
-        suggestedAction: res.suggestedAction,
-        shayariDraft: res.shayariDraft,
-        providerLabel: res.providerLabel,
-        isError: res.isError,
-        retryText: res.retryText,
-        createdAt: new Date().toISOString(),
-      };
-
-      onUpdateActiveMessages([...nextHistoryWithUser, assistantMsg]);
-      scrollToBottom();
+      let finalReplyText = res.replyText;
+      let finalActions = res.actionsApplied;
+      let finalIsError = Boolean(res.isError);
+      let finalRetry = res.retryText;
 
       if (res.createNewReelDraft && onCreateReelFromShayari) {
-        setAppliedDraftIds((p) => ({ ...p, [assistantMsgId]: true }));
-        await onCreateReelFromShayari(res.createNewReelDraft);
+        const createdReel = await onCreateReelFromShayari(res.createNewReelDraft);
+        const reelVerified =
+          createdReel !== null &&
+          (createdReel === undefined ||
+            (Boolean(createdReel.shayariText?.trim()) && (createdReel.subtitles?.length || 0) > 0));
+        if (reelVerified) {
+          setAppliedDraftIds((p) => ({ ...p, [assistantMsgId]: true }));
+        } else {
+          finalReplyText = 'Ye change abhi apply nahi ho paya. Aap dobara try kar sakte hain.';
+          finalActions = [];
+          finalIsError = true;
+          finalRetry = trimmed;
+        }
       } else if (res.projectUpdater) {
-        const nextProject = res.projectUpdater(project);
-        onUpdateProject(() => nextProject);
-        if (res.actionsApplied.length > 0) {
+        const verification = onApplyVerifiedUpdate
+          ? onApplyVerifiedUpdate(res.projectUpdater, res.actionExpectations)
+          : (() => {
+              const checked = executeAndVerifyProjectUpdate(
+                project,
+                res.projectUpdater,
+                res.actionExpectations
+              );
+              if (checked.verified) {
+                onUpdateProject(() => checked.nextProject);
+              }
+              return checked;
+            })();
+
+        if (!verification.verified) {
+          finalReplyText = 'Ye change abhi apply nahi ho paya. Aap dobara try kar sakte hain.';
+          finalActions = [];
+          finalIsError = true;
+          finalRetry = trimmed;
+        } else if (res.actionsApplied.length > 0) {
           onRecordLearningEvent?.({
-            project: nextProject,
+            project: verification.nextProject,
             eventType: 'manual_edit',
             addedEffects: res.addedEffects,
             removedEffects: res.removedEffects,
@@ -332,11 +361,30 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
           });
         }
       }
+
+      const assistantMsg: AssistantChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        text: finalReplyText,
+        actionsApplied: finalActions.length > 0 ? finalActions : undefined,
+        pendingProposals: res.pendingProposals.length > 0 ? res.pendingProposals : undefined,
+        musicLinks: res.musicLinks,
+        musicSearchResults: res.musicSearchResults,
+        suggestedAction: finalIsError ? undefined : res.suggestedAction,
+        shayariDraft: finalIsError ? undefined : res.shayariDraft,
+        providerLabel: res.providerLabel,
+        isError: finalIsError,
+        retryText: finalRetry,
+        createdAt: new Date().toISOString(),
+      };
+
+      onUpdateActiveMessages([...nextHistoryWithUser, assistantMsg]);
+      scrollToBottom();
     } catch {
       const errorMsg: AssistantChatMessage = {
         id: `asst-err-${Date.now() + 1}`,
         role: 'assistant',
-        text: 'Could not complete that request right now. Please try again.',
+        text: 'Ye change abhi apply nahi ho paya. Aap dobara try kar sakte hain.',
         isError: true,
         retryText: trimmed,
         createdAt: new Date().toISOString(),
@@ -686,29 +734,61 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
               <div>{msg.text}</div>
 
               {msg.actionsApplied && msg.actionsApplied.length > 0 && (
-                <div className="mt-2 pt-2 border-t border-white/8 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-emerald-300">
-                  {msg.actionsApplied.map((act) => (
-                    <span key={act.id} className="inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      <span>{act.label}</span>
-                    </span>
-                  ))}
+                <div className="mt-2 pt-2 border-t border-white/8 flex items-center gap-1.5 text-[11px] text-emerald-300">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {msg.actionsApplied.map((act) => act.label).join(' · ')}
+                  </span>
                 </div>
               )}
 
-              {msg.shayariDraft && (
-                <div className="mt-3 p-3.5 rounded-xl bg-[#0e0e12] border border-amber-400/25 space-y-2">
-                  <div className="text-[11px] font-semibold text-amber-300">
-                    {msg.shayariDraft.title}
-                  </div>
-                  <div className="text-xs sm:text-sm text-amber-50/95 whitespace-pre-wrap">
-                    {msg.shayariDraft.lines}
-                  </div>
-                  {appliedDraftIds[msg.id] ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Added to Active Reel
-                    </span>
-                  ) : confirmDraftId === msg.id ? (
+              {msg.musicSearchResults && msg.musicSearchResults.length > 0 && (
+                <div className="mt-2.5 space-y-1.5">
+                  {msg.musicSearchResults.map((track) => {
+                    const rowKey = `${msg.id}-${track.id}`;
+                    const isTrackActive =
+                      project.music.trackId === track.id && project.music.source !== 'none';
+                    const usedHere = appliedMusicIds[rowKey] || isTrackActive;
+                    return (
+                      <div
+                        key={rowKey}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0e0e12] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <Music className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-medium text-zinc-100 truncate">
+                              {track.title}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 truncate">
+                              {track.category} · {track.bpm} BPM
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={async () => {
+                            setAppliedMusicIds((p) => ({ ...p, [rowKey]: true }));
+                            await sendMessage(`apply studio track ${track.id}`);
+                          }}
+                          className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+                            usedHere
+                              ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                              : 'bg-amber-400 hover:bg-amber-300 text-zinc-950'
+                          }`}
+                        >
+                          {usedHere ? 'Active' : 'Use'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {msg.shayariDraft && !appliedDraftIds[msg.id] && (
+                <div className="mt-3 pt-2.5 border-t border-white/10 space-y-2">
+                  {confirmDraftId === msg.id ? (
                     <div className="pt-1 space-y-2">
                       <p className="text-xs text-amber-200/90">
                         Your reel already has Shayari. Replace it with this one?

@@ -45,9 +45,16 @@ import {
   createLabelledDemoProject,
 } from './lib/sampleTemplates';
 import {
+  type ActionExpectation,
+  type VerifiedActionResult,
   buildNewReelDraftFromShayari,
   createDefaultCreativePreferences,
+  executeAndVerifyProjectUpdate,
 } from './lib/assistantEngine';
+import {
+  ROYALTY_FREE_LIBRARY,
+  synthesizeLibraryMusicBuffer,
+} from './lib/musicEngine';
 import {
   applyLearningEventToGlobalIntelligence,
   applyLearningEventToIndividualMemory,
@@ -127,7 +134,11 @@ import {
 import { apiFetch } from './lib/api';
 import { runCombinedAIDirector } from './lib/combinedDirector';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
-import { FloatingAiAssistantBot } from './components/FloatingAiAssistantBot';
+import {
+  FloatingAiAssistantBot,
+  MAX_COMPANION_PANEL_WIDTH,
+  MIN_COMPANION_PANEL_WIDTH,
+} from './components/FloatingAiAssistantBot';
 import { ShayariVisualMakerSection } from './components/sections/ShayariVisualMakerSection';
 import { CreativeAssistantSection } from './components/sections/CreativeAssistantSection';
 import { MusicAudioStudioSection } from './components/sections/MusicAudioStudioSection';
@@ -183,6 +194,18 @@ export default function App() {
   const [projectsSubTab, setProjectsSubTab] = useState<'projects' | 'downloads' | 'audio' | 'favorites'>('projects');
   const [studioPanelMode, setStudioPanelMode] = useState<StudioPanelMode>('default');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [assistantPanelOpen, setAssistantPanelOpen] = useState(false);
+  const [assistantPanelWidth, setAssistantPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('reelsuno_ai_panel_width'));
+      if (Number.isFinite(saved) && saved >= MIN_COMPANION_PANEL_WIDTH && saved <= MAX_COMPANION_PANEL_WIDTH) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage read issues
+    }
+    return 360;
+  });
 
   const [studioPrefs, setStudioPrefs] = useState<StudioPreferences>(() => loadStudioPreferences());
   const [project, setProject] = useState<ReelProject>(() => createLabelledDemoProject());
@@ -224,6 +247,7 @@ export default function App() {
   });
   const [toast, setToast] = useState<string>('');
 
+  const latestProjectRef = useRef<ReelProject>(project);
   const sessionIdRef = useRef<string>(`sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const regeneratedCountRef = useRef<number>(0);
   const latestIndividualRef = useRef<IndividualCreativeMemory>(individualMemory);
@@ -237,6 +261,18 @@ export default function App() {
   const autoPrefsSyncTimerRef = useRef<number | null>(null);
   const prefsSyncInFlightRef = useRef<Promise<void> | null>(null);
   const prefsSyncRerunRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    latestProjectRef.current = project;
+  }, [project]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('reelsuno_ai_panel_width', String(assistantPanelWidth));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [assistantPanelWidth]);
 
   useEffect(() => {
     latestIndividualRef.current = individualMemory;
@@ -700,13 +736,31 @@ export default function App() {
   const updateProject = useCallback((updater: (prev: ReelProject) => ReelProject) => {
     setProject((prev) => {
       const next = updater(prev);
-      return {
+      const stamped = {
         ...next,
         isDemo: false,
         updatedAt: new Date().toISOString(),
       };
+      latestProjectRef.current = stamped;
+      return stamped;
     });
   }, []);
+
+  const applyVerifiedProjectUpdate = useCallback(
+    (
+      updater: (prev: ReelProject) => ReelProject,
+      expectations: ActionExpectation[] = []
+    ): VerifiedActionResult => {
+      const base = latestProjectRef.current;
+      const checked = executeAndVerifyProjectUpdate(base, updater, expectations);
+      if (checked.verified) {
+        latestProjectRef.current = checked.nextProject;
+        setProject(checked.nextProject);
+      }
+      return checked;
+    },
+    []
+  );
 
   const handleRecordLearningEvent = useCallback(
     (params: {
@@ -1221,18 +1275,19 @@ export default function App() {
   }, []);
 
   const handleCreateReelFromShayariDraft = useCallback(
-    async (draft: AssistantShayariDraft) => {
+    async (draft: AssistantShayariDraft): Promise<ReelProject | null> => {
       const uid = activeUidRef.current;
+      const currentActive = latestProjectRef.current;
 
       // Preserve the active outgoing reel if it has user-entered or modified content
       const hasOutgoingUserContent =
-        project.shayariText.trim().length > 0 &&
-        (!project.id.startsWith('starter-') ||
-          project.shayariText.trim() !== ORIGINAL_STARTER_SHAYARI.Sad.shayariText.trim());
+        currentActive.shayariText.trim().length > 0 &&
+        (!currentActive.id.startsWith('starter-') ||
+          currentActive.shayariText.trim() !== ORIGINAL_STARTER_SHAYARI.Sad.shayariText.trim());
       let preservedOutgoing: ReelProject | null = null;
       if (hasOutgoingUserContent) {
         preservedOutgoing = {
-          ...project,
+          ...currentActive,
           ownerScope: uid ? `uid:${uid}:project` : 'guest:project',
           isDemo: false,
           updatedAt: new Date().toISOString(),
@@ -1254,8 +1309,29 @@ export default function App() {
         preferences: creativePrefs,
         individualMemory,
         globalIntelligence,
+        savedMusicTracks,
         uid,
       });
+
+      const isReelValid =
+        Boolean(newReel.shayariText?.trim()) &&
+        newReel.slides.length > 0 &&
+        newReel.subtitles.length > 0;
+      if (!isReelValid) {
+        return null;
+      }
+
+      // Pre-warm library music synthesis before starting preview
+      if (newReel.music.source === 'library' && typeof OfflineAudioContext !== 'undefined') {
+        const libTrack =
+          ROYALTY_FREE_LIBRARY.find((t) => t.id === newReel.music.trackId) || ROYALTY_FREE_LIBRARY[0];
+        if (libTrack) {
+          await Promise.race([
+            synthesizeLibraryMusicBuffer(libTrack, Math.min(4, newReel.duration), 44100),
+            new Promise((resolve) => window.setTimeout(resolve, 450)),
+          ]).catch(() => undefined);
+        }
+      }
 
       await saveProjectLocal(newReel, uid).catch(() => undefined);
       setProjects((prev) => {
@@ -1268,6 +1344,7 @@ export default function App() {
         syncProjectToCloudFirestore(newReel).catch(() => undefined);
       }
 
+      latestProjectRef.current = newReel;
       setProject(newReel);
       setStudioPanelMode('default');
       setActiveSection('maker');
@@ -1279,15 +1356,16 @@ export default function App() {
         source: 'ReelSunoAI',
       });
       flashToast(`Created new reel "${newReel.title}"`);
+      return newReel;
     },
     [
-      project,
       firebaseUser,
       studioPrefs.defaultResolution,
       studioPrefs.defaultDuration,
       creativePrefs,
       individualMemory,
       globalIntelligence,
+      savedMusicTracks,
       handleStartPreview,
       handleRecordLearningEvent,
       flashToast,
@@ -1297,13 +1375,15 @@ export default function App() {
   const showPreview =
     ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
     studioPanelMode !== 'default';
+  const isDockedCompanionVisible =
+    assistantPanelOpen && !(activeSection === 'assistant' && studioPanelMode === 'default');
 
   const currentNavMeta = visibleNavItems.find((n) => n.id === activeSection) || visibleNavItems[0];
 
   return (
-    <div className="min-h-screen bg-[#0c0c0f] text-zinc-100 flex flex-col lg:flex-row overflow-x-hidden">
+    <div className="min-h-screen bg-[#0c0c0f] text-zinc-100 flex flex-col lg:flex-row overflow-x-clip">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 shrink-0 bg-[#111115] border-r border-white/10 sticky top-0 h-screen">
+      <aside className="hidden lg:flex lg:flex-col lg:w-60 xl:w-64 shrink-0 bg-[#111115] border-r border-white/10 sticky top-0 h-screen">
         <div className="p-5 border-b border-white/10">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-amber-500 flex items-center justify-center text-zinc-950 font-extrabold text-sm shadow-lg shadow-orange-500/20">
@@ -1448,15 +1528,15 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Desktop Top Action Bar */}
-        <div className="hidden lg:flex items-center justify-between gap-3 px-6 py-3 border-b border-white/10 bg-[#0e0e12]/90 sticky top-0 z-20 backdrop-blur">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs text-zinc-500">Active Reel:</span>
+        <div className="hidden lg:flex items-center justify-between gap-3 px-5 py-3 border-b border-white/10 bg-[#0e0e12]/90 sticky top-0 z-20 backdrop-blur">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-xs text-zinc-500 whitespace-nowrap shrink-0">Active Reel:</span>
             <input
               type="text"
               value={project.title}
               onChange={(e) => updateProject((prev) => ({ ...prev, title: e.target.value }))}
               aria-label="Project title"
-              className="bg-transparent border-b border-transparent hover:border-white/20 focus:border-amber-400 focus:outline-none text-sm font-semibold text-white min-w-[180px] max-w-[320px] truncate"
+              className="bg-transparent border-b border-transparent hover:border-white/20 focus:border-amber-400 focus:outline-none text-sm font-semibold text-white min-w-[100px] w-full max-w-[260px] truncate"
             />
           </div>
 
@@ -1466,39 +1546,56 @@ export default function App() {
               onClick={() =>
                 setStudioPanelMode((m) => (m === 'timeline' ? 'default' : 'timeline'))
               }
-              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium cursor-pointer ${
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium whitespace-nowrap cursor-pointer ${
                 studioPanelMode === 'timeline'
                   ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                   : 'border-white/12 bg-[#16161b] text-zinc-200 hover:border-amber-400/40'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>Timeline</span>
             </button>
             <button
               type="button"
               onClick={handleSaveCurrentProject}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-xs font-medium text-zinc-200 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-white/12 bg-[#16161b] hover:border-amber-400/40 text-xs font-medium text-zinc-200 whitespace-nowrap cursor-pointer"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Save className="w-3.5 h-3.5 shrink-0" />
               <span>Save</span>
             </button>
             <button
               type="button"
               onClick={() => setStudioPanelMode('export')}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-xs font-bold text-zinc-950 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-xs font-bold text-zinc-950 whitespace-nowrap cursor-pointer"
             >
-              <Film className="w-3.5 h-3.5" />
+              <Film className="w-3.5 h-3.5 shrink-0" />
               <span>Download</span>
             </button>
+            {!(activeSection === 'assistant' && studioPanelMode === 'default') && (
+              <button
+                type="button"
+                onClick={() => setAssistantPanelOpen((v) => !v)}
+                aria-pressed={isDockedCompanionVisible}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  isDockedCompanionVisible
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                    : 'border-amber-400/35 bg-[#16161b] text-amber-300 hover:border-amber-400/60'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>AI</span>
+              </button>
+            )}
           </div>
         </div>
 
-        <main className="flex-1 p-4 pb-24 sm:p-5 sm:pb-24 lg:p-6 lg:pb-8 min-w-0">
+        <main className="flex-1 p-4 pb-24 sm:p-5 sm:pb-24 lg:p-5 lg:pb-8 min-w-0">
           <div
-            className={`grid gap-6 min-w-0 ${
+            className={`grid gap-5 min-w-0 ${
               showPreview
-                ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_330px] 2xl:grid-cols-[minmax(0,1fr)_360px]'
+                ? isDockedCompanionVisible
+                  ? 'grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_310px]'
+                  : 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_350px]'
                 : 'grid-cols-1'
             }`}
           >
@@ -1553,6 +1650,7 @@ export default function App() {
                 <CreativeAssistantSection
                   project={project}
                   onUpdateProject={updateProject}
+                  onApplyVerifiedUpdate={applyVerifiedProjectUpdate}
                   preferences={creativePrefs}
                   individualMemory={individualMemory}
                   globalIntelligence={globalIntelligence}
@@ -1859,7 +1957,7 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Clean Chat-First Floating ReelSuno AI Companion (hidden on full Assistant view) */}
+      {/* Docked Desktop / Bottom-Sheet Mobile ReelSuno AI Companion */}
       {!(activeSection === 'assistant' && studioPanelMode === 'default') && (
         <FloatingAiAssistantBot
           project={project}
@@ -1878,7 +1976,12 @@ export default function App() {
           uid={firebaseUser?.uid ?? null}
           capabilities={capabilities}
           history={assistantHistory}
+          isOpen={assistantPanelOpen}
+          onOpenChange={setAssistantPanelOpen}
+          panelWidth={assistantPanelWidth}
+          onPanelWidthChange={setAssistantPanelWidth}
           onUpdateProject={updateProject}
+          onApplyVerifiedUpdate={applyVerifiedProjectUpdate}
           onHistoryChange={handleUpdateActiveMessages}
           onRecordLearningEvent={handleRecordLearningEvent}
           onCreateReelFromShayari={handleCreateReelFromShayariDraft}
@@ -1890,7 +1993,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-[#18181f] border border-amber-400/40 text-xs font-medium text-amber-100 shadow-xl"
+          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#18181f] border border-amber-400/40 text-xs font-medium text-amber-100 shadow-xl whitespace-nowrap"
         >
           {toast}
         </div>

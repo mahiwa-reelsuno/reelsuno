@@ -35,11 +35,18 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
   const rafRef = useRef<number | null>(null);
   const lastFrameTsRef = useRef<number>(0);
   const activeAudioUrlRef = useRef<string>('');
+  const lastProjectIdRef = useRef<string>(project.id);
+  const currentTimeRef = useRef<number>(currentTime);
 
   const [isMuted, setIsMuted] = useState(false);
   const [audioReadyUrl, setAudioReadyUrl] = useState<string>('');
   const [isMixingAudio, setIsMixingAudio] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [imagesVersion, setImagesVersion] = useState(0);
+
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
 
   // Clean up object URL on unmount
   useEffect(() => {
@@ -66,6 +73,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
   }, [slideUrlsKey, project.slides]);
 
   const audioConfigKey = [
+    project.id,
     project.duration,
     project.voiceover.source,
     project.voiceover.audioDataUrl.slice(0, 64),
@@ -87,8 +95,11 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    const isProjectSwitch = lastProjectIdRef.current !== project.id || !activeAudioUrlRef.current;
+    lastProjectIdRef.current = project.id;
     setIsMixingAudio(true);
 
+    const delayMs = isProjectSwitch ? 20 : 160;
     const timer = window.setTimeout(() => {
       mixProjectMasterAudio(project)
         .then((res) => {
@@ -101,6 +112,11 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
           }
           activeAudioUrlRef.current = res.wavBlobUrl;
           setAudioReadyUrl(res.wavBlobUrl);
+          const audio = audioRef.current;
+          if (audio) {
+            audio.src = res.wavBlobUrl;
+            audio.load();
+          }
         })
         .catch((err) => {
           console.warn('Preview audio mix error:', err);
@@ -108,7 +124,7 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
         .finally(() => {
           if (!cancelled) setIsMixingAudio(false);
         });
-    }, 260);
+    }, delayMs);
 
     return () => {
       cancelled = true;
@@ -138,16 +154,32 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
       return;
     }
 
-    if (audio && audioReadyUrl) {
-      if (Math.abs(audio.currentTime - currentTime) > 0.25) {
-        audio.currentTime = Math.min(currentTime, project.duration);
+    const startAudioElement = () => {
+      if (!audio || !audioReadyUrl) return;
+      if (Math.abs(audio.currentTime - currentTimeRef.current) > 0.25) {
+        audio.currentTime = Math.min(currentTimeRef.current, project.duration);
       }
       audio.muted = isMuted;
-      audio.play().catch(() => undefined);
-    }
+      audio.volume = 1;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            setAutoplayBlocked(false);
+          })
+          .catch((err: unknown) => {
+            const name = err instanceof Error ? err.name : '';
+            if (name === 'NotAllowedError') {
+              setAutoplayBlocked(true);
+            }
+          });
+      }
+    };
+
+    startAudioElement();
 
     lastFrameTsRef.current = performance.now();
-    let localTime = currentTime >= project.duration ? 0 : currentTime;
+    let localTime = currentTimeRef.current >= project.duration ? 0 : currentTimeRef.current;
 
     const tick = (now: number) => {
       const dt = (now - lastFrameTsRef.current) / 1000;
@@ -187,11 +219,30 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
   }, [isMuted]);
 
   const handleTogglePlay = () => {
+    setAutoplayBlocked(false);
     if (!isPlaying && currentTime >= project.duration - 0.1) {
       onTimeChange(0);
       if (audioRef.current) audioRef.current.currentTime = 0;
     }
+    if (!isPlaying && audioRef.current && audioReadyUrl) {
+      audioRef.current.muted = isMuted;
+      audioRef.current.play().catch(() => undefined);
+    }
     onPlayingChange(!isPlaying);
+  };
+
+  const handleUnlockAudio = () => {
+    const audio = audioRef.current;
+    if (!audio || !audioReadyUrl) return;
+    audio.muted = false;
+    setIsMuted(false);
+    if (Math.abs(audio.currentTime - currentTimeRef.current) > 0.25) {
+      audio.currentTime = Math.min(currentTimeRef.current, project.duration);
+    }
+    audio
+      .play()
+      .then(() => setAutoplayBlocked(false))
+      .catch(() => undefined);
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -201,6 +252,9 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
       audioRef.current.currentTime = val;
     }
   };
+
+  const hasMusic = project.music.source !== 'none' && project.music.volume > 0;
+  const hasVoice = project.voiceover.source !== 'none' && Boolean(project.voiceover.audioDataUrl);
 
   return (
     <div className="flex flex-col bg-[#141418] border border-white/10 rounded-2xl p-3.5 sm:p-4 w-full min-w-0">
@@ -212,13 +266,17 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span className="font-mono-num">{project.duration}s</span>
         </div>
-        {isMixingAudio && (
-          <span className="text-[11px] text-amber-300 shrink-0">Preparing audio</span>
-        )}
+        {isMixingAudio ? (
+          <span className="text-[11px] text-amber-300 shrink-0">Preparing audio...</span>
+        ) : hasMusic || hasVoice ? (
+          <span className="text-[11px] text-emerald-300/90 shrink-0 truncate max-w-[130px]">
+            {hasMusic ? `${project.music.title}` : 'Voice ready'}
+          </span>
+        ) : null}
       </div>
 
       {/* Responsive 9:16 Vertical Viewport */}
-      <div className="relative mx-auto w-full max-w-[260px] sm:max-w-[280px] xl:max-w-[300px] 2xl:max-w-[340px] aspect-[9/16] rounded-xl overflow-hidden bg-[#09090b] border border-white/12">
+      <div className="relative mx-auto w-full max-w-[260px] sm:max-w-[280px] xl:max-w-[290px] 2xl:max-w-[330px] aspect-[9/16] rounded-xl overflow-hidden bg-[#09090b] border border-white/12">
         <canvas
           ref={canvasRef}
           width={540}
@@ -236,6 +294,16 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
               शायरी लिखें और &ldquo;Create My Reel with AI&rdquo; दबाएँ — लाइव 9:16 प्रीव्यू यहाँ दिखेगा।
             </p>
           </div>
+        )}
+
+        {autoplayBlocked && isPlaying && (
+          <button
+            type="button"
+            onClick={handleUnlockAudio}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-xl bg-amber-400 text-zinc-950 text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap"
+          >
+            Tap for Sound
+          </button>
         )}
       </div>
 
@@ -280,7 +348,14 @@ export const VerticalReelPreview: React.FC<VerticalReelPreviewProps> = ({
 
             <button
               type="button"
-              onClick={() => setIsMuted((m) => !m)}
+              onClick={() => {
+                const nextMuted = !isMuted;
+                setIsMuted(nextMuted);
+                if (!nextMuted && isPlaying) {
+                  setAutoplayBlocked(false);
+                  audioRef.current?.play().catch(() => undefined);
+                }
+              }}
               title={isMuted ? 'Unmute preview' : 'Mute preview'}
               aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
               className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl border border-white/12 text-zinc-300 hover:text-white hover:border-amber-400/40 transition-colors cursor-pointer"

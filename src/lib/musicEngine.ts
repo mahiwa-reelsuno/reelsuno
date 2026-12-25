@@ -1,4 +1,10 @@
-import type { LibraryMusicTrack, MusicCategory } from '../types/reel';
+import type {
+  LibraryMusicTrack,
+  MusicCategory,
+  ReelEmotion,
+  ReelProject,
+  SavedMusicTrackItem,
+} from '../types/reel';
 
 export const MUSIC_CATEGORIES: Array<{
   category: MusicCategory;
@@ -596,3 +602,456 @@ export async function getLibraryTrackPreviewBlobUrl(
   const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
   return URL.createObjectURL(blob);
 }
+
+export interface MusicSearchMatch {
+  id: string;
+  title: string;
+  category: MusicCategory;
+  bpm: number;
+  source: 'library' | 'saved';
+  score: number;
+  reason: string;
+  libraryTrack?: LibraryMusicTrack;
+  savedTrack?: SavedMusicTrackItem;
+}
+
+export interface MusicSearchOutcome {
+  matched: boolean;
+  bestMatch: MusicSearchMatch | null;
+  matches: MusicSearchMatch[];
+  fallbackTracks: MusicSearchMatch[];
+  targetCategories: MusicCategory[];
+}
+
+const EMOTION_TO_MUSIC_CATEGORIES: Record<string, MusicCategory[]> = {
+  romantic: ['Romantic', 'Piano', 'Lo-fi', 'Emotional'],
+  sad: ['Sad', 'Emotional', 'Piano', 'Ambient'],
+  heartbreak: ['Sad', 'Emotional', 'Piano'],
+  anger: ['Attitude', 'Cinematic'],
+  attitude: ['Attitude', 'Cinematic', 'Royal'],
+  hope: ['Motivational', 'Piano', 'Romantic'],
+  motivation: ['Motivational', 'Cinematic', 'Royal'],
+  motivational: ['Motivational', 'Cinematic', 'Royal'],
+  peace: ['Ambient', 'Devotional', 'Piano'],
+  nostalgia: ['Lo-fi', 'Emotional', 'Ambient', 'Sad'],
+  memories: ['Emotional', 'Lo-fi', 'Sad'],
+  spiritual: ['Devotional', 'Ambient', 'Piano'],
+  devotional: ['Devotional', 'Ambient'],
+  mixed: ['Emotional', 'Lo-fi', 'Romantic'],
+  friendship: ['Lo-fi', 'Emotional', 'Romantic'],
+  funny: ['Lo-fi', 'Romantic'],
+  patriotic: ['Motivational', 'Cinematic', 'Royal'],
+  nature: ['Ambient', 'Lo-fi', 'Piano'],
+  suspense: ['Cinematic', 'Attitude'],
+  custom: ['Romantic', 'Emotional', 'Piano'],
+};
+
+const STOP_WORDS = new Set([
+  'music',
+  'song',
+  'songs',
+  'gaana',
+  'gana',
+  'bgm',
+  'background',
+  'track',
+  'tracks',
+  'audio',
+  'sound',
+  'shayari',
+  'poetry',
+  'reel',
+  'reels',
+  'video',
+  'lagao',
+  'laga',
+  'chahiye',
+  'select',
+  'choose',
+  'pick',
+  'apply',
+  'set',
+  'use',
+  'karo',
+  'kardo',
+  'kar',
+  'dena',
+  'do',
+  'change',
+  'badlo',
+  'badal',
+  'switch',
+  'replace',
+  'search',
+  'find',
+  'dhundho',
+  'dhund',
+  'best',
+  'good',
+  'nice',
+  'better',
+  'suitable',
+  'matching',
+  'perfect',
+  'for',
+  'this',
+  'that',
+  'is',
+  'iss',
+  'ye',
+  'yeh',
+  'my',
+  'our',
+  'mera',
+  'meri',
+  'mere',
+  'apni',
+  'apna',
+  'ke',
+  'ki',
+  'ka',
+  'ko',
+  'pe',
+  'par',
+  'se',
+  'liye',
+  'me',
+  'mein',
+  'koi',
+  'ek',
+  'new',
+  'naya',
+  'nayi',
+  'doosra',
+  'dusra',
+  'another',
+  'different',
+  'the',
+  'a',
+  'an',
+  'with',
+  'and',
+  'or',
+  'in',
+  'on',
+  'to',
+  'of',
+  'mood',
+  'tone',
+  'vibe',
+  'feel',
+  'hisab',
+  'hisaab',
+  'thoda',
+  'batao',
+  'suggest',
+  'recommend',
+  'fit',
+  'suit',
+  'please',
+  'pls',
+  'can',
+  'you',
+  'could',
+  'would',
+  'should',
+  'some',
+  'any',
+  'english',
+  'hindi',
+  'hinglish',
+  'urdu',
+  'wala',
+  'wali',
+  'bhi',
+  'hai',
+  'ho',
+]);
+
+const QUERY_CATEGORY_SYNONYMS: Array<{ pattern: RegExp; categories: MusicCategory[] }> = [
+  { pattern: /\b(romantic|love|ishq|pyaar|mohabbat|dil|crush|darling|heart)\b/i, categories: ['Romantic', 'Piano'] },
+  { pattern: /\b(sad|dard|gham|udaas|rain|barish|monsoon|breakup|heartbreak|tanha|alone|cry|tears|khamosh)\b/i, categories: ['Sad', 'Emotional'] },
+  { pattern: /\b(emotional|ehsaas|feel|deep|memories|yaad|yaadein|nostalg)\b/i, categories: ['Emotional', 'Lo-fi', 'Sad'] },
+  { pattern: /\b(motiv|inspire|inspirational|udaan|manzil|hausla|success|dream|hustle|jeetna)\b/i, categories: ['Motivational', 'Cinematic'] },
+  { pattern: /\b(royal|shahi|king|queen|darbar|majestic|golden)\b/i, categories: ['Royal', 'Cinematic'] },
+  { pattern: /\b(cinematic|epic|orchestr|dramatic|film|aasmaan)\b/i, categories: ['Cinematic', 'Motivational'] },
+  { pattern: /\b(ambient|peace|calm|relax|sukoon|soft|chill|meditat|night|moon|chaand|stars|sitare)\b/i, categories: ['Ambient', 'Lo-fi', 'Piano'] },
+  { pattern: /\b(devotional|spiritual|bhakti|aarti|temple|mandir|ghat|prayer|rooh)\b/i, categories: ['Devotional', 'Ambient'] },
+  { pattern: /\b(attitude|angry|rage|swag|tevar|sher|beast|bold|dark)\b/i, categories: ['Attitude', 'Cinematic'] },
+  { pattern: /\b(piano|keys|felt|nocturne)\b/i, categories: ['Piano', 'Romantic'] },
+  { pattern: /\b(lofi|lo-fi|chai|vinyl|study|beat)\b/i, categories: ['Lo-fi', 'Ambient'] },
+  { pattern: /\b(flute|bansuri|strings|violin)\b/i, categories: ['Sad', 'Emotional', 'Romantic', 'Devotional'] },
+];
+
+export function searchAndSelectBestMusic(params: {
+  query?: string;
+  shayariText?: string;
+  emotion?: ReelEmotion;
+  preferredCategory?: MusicCategory;
+  savedMusicTracks?: SavedMusicTrackItem[];
+  excludeTrackId?: string;
+}): MusicSearchOutcome {
+  const query = (params.query || '').trim();
+  const shayari = (params.shayariText || '').trim();
+  const lowQuery = query.toLowerCase();
+  const combinedText = `${lowQuery} ${shayari.toLowerCase()}`.trim();
+
+  // Extract explicit meaningful search terms from user's query (beyond boilerplate words)
+  const rawQueryTokens = lowQuery
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+
+  const categoryScores = new Map<MusicCategory, number>();
+  const addCatScore = (cat: MusicCategory, pts: number) => {
+    categoryScores.set(cat, (categoryScores.get(cat) || 0) + pts);
+  };
+
+  if (params.preferredCategory) {
+    addCatScore(params.preferredCategory, 32);
+  }
+  if (params.emotion && EMOTION_TO_MUSIC_CATEGORIES[params.emotion]) {
+    const cats = EMOTION_TO_MUSIC_CATEGORIES[params.emotion];
+    cats.forEach((c, idx) => addCatScore(c, idx === 0 ? 34 : idx === 1 ? 20 : 10));
+  }
+
+  for (const syn of QUERY_CATEGORY_SYNONYMS) {
+    if (lowQuery && syn.pattern.test(lowQuery)) {
+      syn.categories.forEach((c, idx) => addCatScore(c, idx === 0 ? 46 : 22));
+    } else if (shayari && syn.pattern.test(shayari)) {
+      syn.categories.forEach((c, idx) => addCatScore(c, idx === 0 ? 18 : 8));
+    }
+  }
+
+  const allLibraryOptions: Array<{
+    id: string;
+    title: string;
+    category: MusicCategory;
+    bpm: number;
+    source: 'library' | 'saved';
+    searchBlob: string;
+    libraryTrack?: LibraryMusicTrack;
+    savedTrack?: SavedMusicTrackItem;
+  }> = [
+    ...ROYALTY_FREE_LIBRARY.map((t) => ({
+      id: t.id,
+      title: `${t.titleHindi} · ${t.title}`,
+      category: t.category,
+      bpm: t.bpm,
+      source: 'library' as const,
+      searchBlob: `${t.id} ${t.title} ${t.titleHindi} ${t.category} ${t.description} ${t.timbre}`.toLowerCase(),
+      libraryTrack: t,
+    })),
+    ...(params.savedMusicTracks || [])
+      .filter((s) => Boolean(s.audioDataUrl))
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        category: s.mood,
+        bpm: s.detectedBpm || 72,
+        source: 'saved' as const,
+        searchBlob: `${s.title} ${s.mood} ${s.moodEstimate || ''} ${s.sourceLabel}`.toLowerCase(),
+        savedTrack: s,
+      })),
+  ];
+
+  // Track whether user gave explicit search tokens and none matched any category or track metadata
+  let explicitQueryMatchedAny = rawQueryTokens.length === 0;
+
+  const scored: MusicSearchMatch[] = allLibraryOptions
+    .filter((item) => !params.excludeTrackId || item.id !== params.excludeTrackId)
+    .map((item) => {
+      let score = categoryScores.get(item.category) || 0;
+      const reasons: string[] = [];
+
+      if ((categoryScores.get(item.category) || 0) >= 24) {
+        reasons.push(`matches ${item.category} mood`);
+      }
+
+      // Direct metadata / keyword matching
+      let tokenHits = 0;
+      for (const tok of rawQueryTokens) {
+        if (item.searchBlob.includes(tok)) {
+          score += 28;
+          tokenHits += 1;
+          explicitQueryMatchedAny = true;
+        }
+      }
+      if (tokenHits > 0) {
+        reasons.push('matches requested keywords');
+      }
+
+      // Timbre & poetry imagery alignment
+      if (/rain|barish|monsoon|flute|bansuri|tears|night/.test(combinedText) && item.libraryTrack?.timbre === 'bansuri-pad') {
+        score += 12;
+      }
+      if (/piano|chaand|moon|silent|quiet|whisper|stars/.test(combinedText) && item.libraryTrack?.timbre === 'piano') {
+        score += 12;
+      }
+      if (/lofi|chai|evening|sunset|nostalg|memories/.test(combinedText) && item.libraryTrack?.timbre === 'lofi-keys') {
+        score += 14;
+      }
+      if (/ishq|pyaar|heart|strings|violin|royal/.test(combinedText) && item.libraryTrack?.timbre === 'warm-strings') {
+        score += 10;
+      }
+      if (item.source === 'saved' && item.savedTrack?.isFavorite && score > 0) {
+        score += 6;
+        reasons.push('favorite track');
+      }
+
+      // Check synonym match counts as explicit query hit too
+      if (!explicitQueryMatchedAny) {
+        for (const syn of QUERY_CATEGORY_SYNONYMS) {
+          if (syn.pattern.test(lowQuery) && syn.categories.includes(item.category)) {
+            explicitQueryMatchedAny = true;
+            break;
+          }
+        }
+      }
+
+      return {
+        id: item.id,
+        title: item.title,
+        category: item.category,
+        bpm: item.bpm,
+        source: item.source,
+        score,
+        reason: reasons.length > 0 ? reasons.join(', ') : `${item.category} (${item.bpm} BPM)`,
+        libraryTrack: item.libraryTrack,
+        savedTrack: item.savedTrack,
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const targetCategories = Array.from(categoryScores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([cat]) => cat);
+
+  const fallbackTracks: MusicSearchMatch[] = scored.slice(0, 5).length > 0
+    ? scored.slice(0, 5)
+    : ROYALTY_FREE_LIBRARY.slice(0, 5).map((t) => ({
+        id: t.id,
+        title: `${t.titleHindi} · ${t.title}`,
+        category: t.category,
+        bpm: t.bpm,
+        source: 'library',
+        score: 10,
+        reason: `${t.category} (${t.bpm} BPM)`,
+        libraryTrack: t,
+      }));
+
+  // If user asked for a very specific unrecognized genre/track/artist and nothing matched at all
+  if (rawQueryTokens.length > 0 && !explicitQueryMatchedAny) {
+    return {
+      matched: false,
+      bestMatch: null,
+      matches: [],
+      fallbackTracks,
+      targetCategories,
+    };
+  }
+
+  const positiveMatches = scored.filter((m) => m.score > 0);
+  const top = positiveMatches[0] || null;
+  if (!top) {
+    return {
+      matched: false,
+      bestMatch: null,
+      matches: [],
+      fallbackTracks,
+      targetCategories,
+    };
+  }
+
+  return {
+    matched: true,
+    bestMatch: top,
+    matches: positiveMatches.slice(0, 6),
+    fallbackTracks,
+    targetCategories,
+  };
+}
+
+export function buildProjectMusicFromSelection(params: {
+  selection: MusicSearchMatch;
+  durationSec: number;
+  baseMusic?: ReelProject['music'];
+  volumeOverride?: number;
+  hasVoiceover?: boolean;
+}): ReelProject['music'] {
+  const { selection, durationSec, baseMusic, volumeOverride, hasVoiceover } = params;
+  const bpm = selection.bpm || 70;
+  const step = 60 / Math.max(40, bpm);
+  const defaultBeatTimes = Array.from(
+    { length: Math.max(1, Math.floor(durationSec / step)) },
+    (_, i) => Number((0.4 + i * step).toFixed(2))
+  );
+
+  const defaultVolume =
+    typeof volumeOverride === 'number'
+      ? Math.max(0, Math.min(100, volumeOverride))
+      : hasVoiceover
+        ? 34
+        : baseMusic && baseMusic.volume > 0
+          ? Math.min(60, Math.max(36, baseMusic.volume))
+          : 48;
+
+  if (selection.source === 'saved' && selection.savedTrack) {
+    const st = selection.savedTrack;
+    return {
+      ...(baseMusic || {
+        source: 'uploaded',
+        title: st.title,
+        volume: defaultVolume,
+        autoDuckWhenVoicePlays: true,
+      }),
+      source: 'uploaded',
+      trackId: st.id,
+      title: st.title,
+      category: st.mood,
+      uploadedDataUrl: st.audioDataUrl,
+      trimStartSec: 0,
+      trimEndSec: Number(Math.min(st.durationSec || durationSec, durationSec).toFixed(1)),
+      detectedBpm: st.detectedBpm || bpm,
+      beatTimes: st.beatTimes && st.beatTimes.length > 0 ? st.beatTimes : defaultBeatTimes,
+      moodEstimate: st.moodEstimate || `${st.mood} (${bpm} BPM)`,
+      sourceLabel: st.sourceLabel,
+      licenseInfo: st.licenseInfo,
+      attribution: st.attribution,
+      volume: defaultVolume,
+      autoDuckWhenVoicePlays: true,
+      fadeInSec: baseMusic?.fadeInSec ?? 0.65,
+      fadeOutSec: baseMusic?.fadeOutSec ?? 1.2,
+      loop: true,
+    };
+  }
+
+  const lib = selection.libraryTrack || ROYALTY_FREE_LIBRARY.find((t) => t.id === selection.id) || ROYALTY_FREE_LIBRARY[0];
+  return {
+    ...(baseMusic || {
+      source: 'library',
+      title: `${lib.titleHindi} · ${lib.title}`,
+      volume: defaultVolume,
+      autoDuckWhenVoicePlays: true,
+    }),
+    source: 'library',
+    trackId: lib.id,
+    title: `${lib.titleHindi} · ${lib.title}`,
+    category: lib.category,
+    uploadedDataUrl: undefined,
+    trimStartSec: 0,
+    trimEndSec: durationSec,
+    detectedBpm: lib.bpm,
+    beatTimes: defaultBeatTimes,
+    moodEstimate: `${lib.category} (${lib.bpm} BPM)`,
+    sourceLabel: lib.sourceLabel,
+    licenseInfo: lib.licenseInfo,
+    attribution: lib.attribution,
+    volume: defaultVolume,
+    autoDuckWhenVoicePlays: true,
+    fadeInSec: baseMusic?.fadeInSec ?? 0.65,
+    fadeOutSec: baseMusic?.fadeOutSec ?? 1.2,
+    loop: true,
+  };
+}
+
