@@ -1,3 +1,5 @@
+import { apiFetch } from './api';
+
 export function sanitizeAudioFilename(title: string, fallback = 'reelsuno-voice'): string {
   const cleaned = (title || fallback)
     .toLowerCase()
@@ -35,7 +37,7 @@ export async function downloadDataUrlAsMp3(
   title: string,
   speed = 1
 ): Promise<{ format: 'mp3'; sizeBytes: number }> {
-  const res = await fetch('/api/audio/convert-mp3', {
+  const res = await apiFetch('/api/audio/convert-mp3', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

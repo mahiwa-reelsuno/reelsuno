@@ -43,6 +43,7 @@ import { ROYALTY_FREE_LIBRARY } from './musicEngine';
 import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
 import { answerWebsiteQuestion } from './websiteKnowledge';
 import { getFirebaseIdToken, syncAiUsageSummaryToCloud } from './firebaseOptional';
+import { apiFetch } from './api';
 
 export function createDefaultCreativePreferences(): CreativePreferencesState {
   return {
@@ -1309,7 +1310,7 @@ export async function processCompanionMessage(
   if (ytUrlMatch) {
     const pastedUrl = ytUrlMatch[0];
     try {
-      const resp = await fetch(`/api/youtube/inspect?url=${encodeURIComponent(pastedUrl)}`);
+      const resp = await apiFetch(`/api/youtube/inspect?url=${encodeURIComponent(pastedUrl)}`);
       const data = (await resp.json()) as {
         error?: string;
         videoId?: string;
@@ -1402,7 +1403,7 @@ export async function processCompanionMessage(
         headers.Authorization = `Bearer ${idToken}`;
       }
 
-      const res = await fetch('/api/ai/shayari', {
+      const res = await apiFetch('/api/ai/shayari', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -1506,7 +1507,7 @@ export async function processCompanionMessage(
     let ytApiNote = '';
 
     try {
-      const ytRes = await fetch(
+      const ytRes = await apiFetch(
         `/api/youtube/search?q=${encodeURIComponent(hint.searchQuery)}`
       );
       if (ytRes.ok) {
@@ -2131,7 +2132,7 @@ async function callBackendConversationalAssistant(
       headers.Authorization = `Bearer ${idToken}`;
     }
 
-    const resp = await fetch('/api/ai/assistant', {
+    const resp = await apiFetch('/api/ai/assistant', {
       method: 'POST',
       headers,
       body: JSON.stringify({

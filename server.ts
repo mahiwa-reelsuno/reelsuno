@@ -110,10 +110,39 @@ async function startServer(): Promise<void> {
 
   app.use(express.json({ limit: '24mb' }));
 
+  const ALLOWED_CORS_ORIGINS = new Set([
+    'https://reelsuno-e37d8.web.app',
+    'https://reelsuno-e37d8.firebaseapp.com',
+  ]);
+
   // Baseline security headers
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Strict CORS handling for Firebase Hosting origins calling the Render backend
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    res.setHeader('Vary', 'Origin');
+
+    if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+
+    if (req.method === 'OPTIONS') {
+      if (origin && !ALLOWED_CORS_ORIGINS.has(origin)) {
+        res.status(403).json({ error: 'Origin not allowed by CORS policy.' });
+        return;
+      }
+      res.status(204).end();
+      return;
+    }
+
     next();
   });
 

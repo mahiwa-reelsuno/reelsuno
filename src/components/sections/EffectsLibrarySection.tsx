@@ -18,6 +18,7 @@ import {
   EMOTION_PRESETS,
   PARTICLE_OPTIONS,
 } from '../../lib/creativeDirector';
+import { apiFetch } from '../../lib/api';
 
 interface EffectsLibrarySectionProps {
   project: ReelProject;
@@ -164,7 +165,7 @@ export const EffectsLibrarySection: React.FC<EffectsLibrarySectionProps> = ({
     setSearching(true);
     setStatusMsg('');
     try {
-      const res = await fetch(`/api/images/search?q=${encodeURIComponent(searchQuery.trim())}`);
+      const res = await apiFetch(`/api/images/search?q=${encodeURIComponent(searchQuery.trim())}`);
       if (!res.ok) throw new Error('Stock image search unavailable.');
       const data = (await res.json()) as { images?: StockPhotoResult[] };
       setStockResults(Array.isArray(data.images) ? data.images : []);

@@ -121,6 +121,7 @@ import {
   syncSavedMusicMetadataToCloud,
   waitForFirebaseAuthReady,
 } from './lib/firebaseOptional';
+import { apiFetch } from './lib/api';
 import { runCombinedAIDirector } from './lib/combinedDirector';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
 import { FloatingAiAssistantBot } from './components/FloatingAiAssistantBot';
@@ -402,7 +403,7 @@ export default function App() {
 
   // Load server capability flags
   useEffect(() => {
-    fetch('/api/status')
+    apiFetch('/api/status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && typeof data === 'object') {

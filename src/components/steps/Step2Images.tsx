@@ -20,6 +20,7 @@ import {
   BUNDLED_AESTHETIC_BACKDROPS,
   distributeSlidesAcrossDuration,
 } from '../../lib/sampleTemplates';
+import { apiFetch } from '../../lib/api';
 
 interface Step2ImagesProps {
   project: ReelProject;
@@ -184,7 +185,7 @@ export const Step2Images: React.FC<Step2ImagesProps> = ({
     setIsSearching(true);
     setSearchError('');
     try {
-      const res = await fetch(`/api/images/search?q=${encodeURIComponent(searchQuery.trim())}`);
+      const res = await apiFetch(`/api/images/search?q=${encodeURIComponent(searchQuery.trim())}`);
       const data = (await res.json()) as {
         error?: string;
         photos?: Array<{
