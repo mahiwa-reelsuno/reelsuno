@@ -20,6 +20,7 @@ import {
 import type {
   AssistantChatMessage,
   AssistantConversation,
+  AssistantShayariDraft,
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
@@ -75,6 +76,8 @@ interface CreativeAssistantSectionProps {
   onDeleteConversation: (conversationId: string) => void;
   onUpdateActiveMessages: (messages: AssistantChatMessage[]) => void;
   onNavigateSection?: (section: DashboardSection) => void;
+  onCreateReelFromShayari?: (draft: AssistantShayariDraft) => Promise<void> | void;
+  onCapabilitiesDetected?: (capabilities: ServerCapabilityStatus) => void;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -142,6 +145,8 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
   onDeleteConversation,
   onUpdateActiveMessages,
   onNavigateSection,
+  onCreateReelFromShayari,
+  onCapabilitiesDetected,
 }) => {
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -287,26 +292,14 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
         currentTime,
         uid,
         capabilities,
+        onCapabilitiesDetected,
       };
 
       const res = await processCompanionMessage(trimmed, ctx);
-
-      if (res.projectUpdater) {
-        const nextProject = res.projectUpdater(project);
-        onUpdateProject(() => nextProject);
-        if (res.actionsApplied.length > 0) {
-          onRecordLearningEvent?.({
-            project: nextProject,
-            eventType: 'manual_edit',
-            addedEffects: res.addedEffects,
-            removedEffects: res.removedEffects,
-            source: 'CreativeAssistant-Chat',
-          });
-        }
-      }
+      const assistantMsgId = `asst-${Date.now() + 1}`;
 
       const assistantMsg: AssistantChatMessage = {
-        id: `asst-${Date.now() + 1}`,
+        id: assistantMsgId,
         role: 'assistant',
         text: res.replyText,
         actionsApplied: res.actionsApplied.length > 0 ? res.actionsApplied : undefined,
@@ -322,6 +315,23 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
 
       onUpdateActiveMessages([...nextHistoryWithUser, assistantMsg]);
       scrollToBottom();
+
+      if (res.createNewReelDraft && onCreateReelFromShayari) {
+        setAppliedDraftIds((p) => ({ ...p, [assistantMsgId]: true }));
+        await onCreateReelFromShayari(res.createNewReelDraft);
+      } else if (res.projectUpdater) {
+        const nextProject = res.projectUpdater(project);
+        onUpdateProject(() => nextProject);
+        if (res.actionsApplied.length > 0) {
+          onRecordLearningEvent?.({
+            project: nextProject,
+            eventType: 'manual_edit',
+            addedEffects: res.addedEffects,
+            removedEffects: res.removedEffects,
+            source: 'CreativeAssistant-Chat',
+          });
+        }
+      }
     } catch {
       const errorMsg: AssistantChatMessage = {
         id: `asst-err-${Date.now() + 1}`,
@@ -758,8 +768,13 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                   ) : (
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const draft = msg.shayariDraft!;
+                        if (onCreateReelFromShayari) {
+                          setAppliedDraftIds((p) => ({ ...p, [msg.id]: true }));
+                          await onCreateReelFromShayari(draft);
+                          return;
+                        }
                         const hasExisting =
                           project.shayariText.trim().length > 0 &&
                           project.shayariText.trim() !== draft.lines.trim();
@@ -803,7 +818,11 @@ export const CreativeAssistantSection: React.FC<CreativeAssistantSectionProps> =
                       className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>Use Shayari in Reel</span>
+                      <span>
+                        {onCreateReelFromShayari
+                          ? 'Create New Reel with Shayari'
+                          : 'Use Shayari in Reel'}
+                      </span>
                     </button>
                   )}
                 </div>

@@ -281,7 +281,7 @@ export function getUsageHistoryForUid(uid: string): AiUsageRecord[] {
 export function getAiRouterStatusSnapshot(
   env: Record<string, string | undefined> = process.env
 ): AiRouterStatusSnapshot {
-  const geminiConfigured = isRealSecret(env.GEMINI_API_KEY);
+  const geminiConfigured = isRealSecret(env.GEMINI_API_KEY) || isRealSecret(env.GOOGLE_API_KEY);
   const openaiConfigured = isRealSecret(env.OPENAI_API_KEY);
   const now = Date.now();
   const gemRem = Math.max(0, Math.ceil((cooldowns.gemini.cooldownUntilMs - now) / 1000));
@@ -622,7 +622,7 @@ function buildSystemInstruction(studioSummary: string): string {
     '- YouTube songs are never ripped or extracted directly to MP4; users upload their own MP3/WAV or use built-in Royalty-Free library tracks.',
     '- Understand natural commands (such as lowering music, adding golden glow, changing background/look, switching mood or animations) and emit matching structured actions only when the user wants a change applied.',
     '- Never claim an edit was applied if you did not output the matching action or if a required resource (such as uploaded voice or custom media) is missing.',
-    '- IMPORTANT SAFETY RULE: Never emit "set_shayari" to overwrite non-empty Active Shayari unless the user explicitly confirmed replacing their existing lines. When writing or rewriting Shayari, put the draft inside "shayariDraft" (title, emotion, lines, caption, hashtags) and politely ask in replyText if they want to replace their current Shayari with it.',
+    '- IMPORTANT SAFETY RULE: Never emit "set_shayari" to overwrite non-empty Active Shayari unless the user explicitly confirmed replacing their existing lines. When writing or rewriting Shayari, put the draft inside "shayariDraft" (title, emotion, lines, caption, hashtags) with 2 to 4 separate poetic lines joined by "\\n" newline characters (never a single paragraph) in the exact requested language (English, Hindi Devanagari, or Hinglish), and ask in replyText if they want to apply it.',
     'Active Studio Context:',
     studioSummary,
     'Output strictly valid JSON matching { replyText, actions?, shayariDraft?, navigationTarget? }.',
@@ -801,7 +801,7 @@ export async function routeAiRequest(
   env: Record<string, string | undefined> = process.env,
   hooks?: ProviderRunnerHooks
 ): Promise<RouterExecuteResult> {
-  const geminiKey = env.GEMINI_API_KEY?.trim();
+  const geminiKey = (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)?.trim();
   const openAiKey = env.OPENAI_API_KEY?.trim();
   const hasGemini = isRealSecret(geminiKey);
   const hasOpenAi = isRealSecret(openAiKey);

@@ -513,9 +513,17 @@ async function startServer(): Promise<void> {
 
     const mood = sanitizeString(req.body?.mood, 40) || 'romantic';
     const existingText = sanitizeString(req.body?.existingShayari, 1200);
+    const wantsEnglish = /\benglish\b/i.test(prompt);
+    const wantsHindiDevanagari = /\bhindi\b|हिंदी|हिन्दी|devanagari/i.test(prompt) || /[\u0900-\u097F]/.test(prompt);
+    const languageDirective = wantsEnglish
+      ? 'in natural, poetic English'
+      : wantsHindiDevanagari
+        ? 'in natural Hindi (Devanagari script)'
+        : 'in Hindi (Devanagari) or natural Hinglish matching the user prompt language';
+
     const composedPrompt = existingText
-      ? `Write/improve a 2 to 4 line Hindi/Hinglish Shayari matching mood "${mood}". Request: ${prompt}\nExisting lines:\n${existingText}\nPut the Shayari inside shayariDraft.`
-      : `Write an original 2 to 4 line Hindi/Hinglish Shayari matching mood "${mood}". Request: ${prompt}\nPut the Shayari inside shayariDraft.`;
+      ? `Write or refine a 2 to 4 line Shayari ${languageDirective} matching mood "${mood}". Format shayariDraft.lines with explicit "\\n" line breaks between each poetic line (2 to 4 separate lines, never one long paragraph). Request: ${prompt}\nExisting lines:\n${existingText}\nPut the Shayari inside shayariDraft (title, emotion, lines, caption, hashtags).`
+      : `Write an original 2 to 4 line Shayari ${languageDirective} matching mood "${mood}". Format shayariDraft.lines with explicit "\\n" line breaks between each poetic line (2 to 4 separate lines, never one long paragraph). Request: ${prompt}\nPut the Shayari inside shayariDraft (title, emotion, lines, caption, hashtags).`;
 
     const result = await routeAiRequest({
       uidScope,

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   AssistantChatMessage,
+  AssistantShayariDraft,
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
@@ -48,6 +49,8 @@ interface FloatingAiAssistantBotProps {
   history: AssistantChatMessage[];
   onUpdateProject: (updater: (prev: ReelProject) => ReelProject) => void;
   onHistoryChange: (messages: AssistantChatMessage[]) => void;
+  onCreateReelFromShayari?: (draft: AssistantShayariDraft) => Promise<void> | void;
+  onCapabilitiesDetected?: (capabilities: ServerCapabilityStatus) => void;
   onRecordLearningEvent?: (params: {
     project: ReelProject;
     eventType: LearningEventType;
@@ -76,6 +79,8 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
   history,
   onUpdateProject,
   onHistoryChange,
+  onCreateReelFromShayari,
+  onCapabilitiesDetected,
   onRecordLearningEvent,
 }) => {
   const [expanded, setExpanded] = useState(false);
@@ -129,11 +134,18 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
         currentTime,
         uid,
         capabilities,
+        onCapabilitiesDetected,
       };
 
       const res = await processCompanionMessage(text, ctx);
+      const botMsgId = `bot-a-${Date.now() + 1}`;
+      let createdNewReel = false;
 
-      if (res.projectUpdater) {
+      if (res.createNewReelDraft && onCreateReelFromShayari) {
+        await onCreateReelFromShayari(res.createNewReelDraft);
+        createdNewReel = true;
+        setAppliedDraftIds((p) => ({ ...p, [botMsgId]: true }));
+      } else if (res.projectUpdater) {
         const nextProject = res.projectUpdater(project);
         onUpdateProject(() => nextProject);
         if (res.actionsApplied.length > 0) {
@@ -148,7 +160,7 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
       }
 
       const botMsg: AssistantChatMessage = {
-        id: `bot-a-${Date.now() + 1}`,
+        id: botMsgId,
         role: 'assistant',
         text: res.replyText,
         actionsApplied: res.actionsApplied.length > 0 ? res.actionsApplied : undefined,
@@ -160,6 +172,9 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
         createdAt: new Date().toISOString(),
       };
       onHistoryChange([...nextWithUser, botMsg]);
+      if (createdNewReel) {
+        setExpanded(false);
+      }
     } catch {
       const errMsg: AssistantChatMessage = {
         id: `bot-err-${Date.now() + 1}`,
@@ -175,7 +190,17 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
     }
   };
 
-  const applyDraftToReel = (msgId: string, draft: NonNullable<AssistantChatMessage['shayariDraft']>) => {
+  const applyDraftToReel = async (
+    msgId: string,
+    draft: NonNullable<AssistantChatMessage['shayariDraft']>
+  ) => {
+    if (onCreateReelFromShayari) {
+      await onCreateReelFromShayari(draft);
+      setConfirmDraftId(null);
+      setAppliedDraftIds((p) => ({ ...p, [msgId]: true }));
+      setExpanded(false);
+      return;
+    }
     onUpdateProject((prev) => {
       const scenes = buildRuleBasedScenePlan({
         shayariText: draft.lines,
@@ -336,7 +361,7 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              if (draftNeedsConfirm) {
+                              if (!onCreateReelFromShayari && draftNeedsConfirm) {
                                 setConfirmDraftId(msg.id);
                               } else {
                                 applyDraftToReel(msg.id, msg.shayariDraft!);
@@ -345,7 +370,11 @@ export const FloatingAiAssistantBot: React.FC<FloatingAiAssistantBotProps> = ({
                             className="min-h-[32px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <FileText className="w-3.5 h-3.5" />
-                            <span>Use Shayari in Reel</span>
+                            <span>
+                              {onCreateReelFromShayari
+                                ? 'Create New Reel with Shayari'
+                                : 'Use Shayari in Reel'}
+                            </span>
                           </button>
                         )}
                       </div>

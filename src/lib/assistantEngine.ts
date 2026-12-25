@@ -26,6 +26,7 @@ import type {
   TextAnimationStyle,
   UserFeedbackItem,
   VideoDuration,
+  VideoResolution,
   VisualEffectsConfig,
   AssistantChatMessage,
 } from '../types/reel';
@@ -43,6 +44,7 @@ import { ROYALTY_FREE_LIBRARY } from './musicEngine';
 import { resolveMemoryAwareDirectorRecommendations } from './learningEngine';
 import { answerWebsiteQuestion } from './websiteKnowledge';
 import { getFirebaseIdToken, syncAiUsageSummaryToCloud } from './firebaseOptional';
+import { createBlankProject } from './sampleTemplates';
 import { apiFetch } from './api';
 
 export function createDefaultCreativePreferences(): CreativePreferencesState {
@@ -155,6 +157,7 @@ export interface AssistantResponse {
   musicLinks?: AssistantMusicLink[];
   suggestedAction?: AssistantExecutableSuggestion;
   shayariDraft?: AssistantShayariDraft;
+  createNewReelDraft?: AssistantShayariDraft;
   providerLabel?: string;
   navigationTarget?: DashboardSection;
   isError?: boolean;
@@ -179,6 +182,7 @@ export interface CompanionContext {
   currentTime: number;
   uid: string | null;
   capabilities: ServerCapabilityStatus;
+  onCapabilitiesDetected?: (caps: ServerCapabilityStatus) => void;
 }
 
 export type UserLangStyle = 'hindi' | 'hinglish' | 'english';
@@ -1298,6 +1302,296 @@ function getMusicInstrumentsAndBpmHint(emotion: ReelEmotion): {
   }
 }
 
+export function buildNewReelDraftFromShayari(params: {
+  title?: string;
+  lines: string;
+  emotion?: ReelEmotion;
+  caption?: string;
+  hashtags?: string[];
+  resolution: VideoResolution;
+  duration: VideoDuration;
+  preferences: CreativePreferencesState;
+  individualMemory?: IndividualCreativeMemory | null;
+  globalIntelligence?: GlobalCreativeIntelligence | null;
+  uid?: string | null;
+}): ReelProject {
+  const fullText = params.lines.trim();
+  const blank = createBlankProject(params.resolution, params.duration);
+  const detected = detectEmotionFromText(fullText, params.emotion || 'romantic');
+  const chosenEmotion: ReelEmotion = params.emotion || detected.emotion;
+  const emotionPreset = EMOTION_PRESETS[chosenEmotion] || EMOTION_PRESETS.romantic;
+
+  const memoryRec = resolveMemoryAwareDirectorRecommendations({
+    shayariText: fullText,
+    explicitEmotion: chosenEmotion,
+    learningEnabled: params.preferences.learningEnabled,
+    individualMemory: params.individualMemory,
+    globalIntelligence: params.globalIntelligence,
+  });
+
+  const chosenTplChoice: ReelTemplateId = memoryRec.recommendedTemplateId || 'ai-auto';
+  const templateDef = getBuiltInTemplateById(chosenTplChoice, chosenEmotion);
+
+  const chosenParticle =
+    memoryRec.recommendedParticle &&
+    !memoryRec.avoidEffects.includes(`particle:${memoryRec.recommendedParticle}`)
+      ? memoryRec.recommendedParticle
+      : templateDef.particleType;
+
+  const chosenAnimation =
+    memoryRec.recommendedAnimation &&
+    !memoryRec.avoidEffects.includes(`anim:${memoryRec.recommendedAnimation}`)
+      ? memoryRec.recommendedAnimation
+      : params.preferences.learningEnabled
+        ? params.preferences.preferredAnimation
+        : templateDef.animation;
+
+  const scenes = buildRuleBasedScenePlan({
+    shayariText: fullText,
+    durationSec: blank.duration,
+    overrideEmotion: chosenEmotion,
+    useAutoPerLine: true,
+    preferences: params.preferences,
+  });
+  const cues = scenePlanToSubtitleCues(scenes, blank.duration);
+  const kineticPlan = buildKineticTypographyPlan({
+    shayariText: fullText,
+    durationSec: blank.duration,
+    overrideEmotion: chosenEmotion,
+  });
+
+  const matchingTrack =
+    ROYALTY_FREE_LIBRARY.find(
+      (t) => t.category.toLowerCase() === emotionPreset.musicCategory.toLowerCase()
+    ) ||
+    ROYALTY_FREE_LIBRARY.find(
+      (t) => t.category.toLowerCase() === chosenEmotion.toLowerCase()
+    ) ||
+    ROYALTY_FREE_LIBRARY[0];
+
+  const hasDevanagari = /[\u0900-\u097F]/.test(fullText);
+  const resolvedFont: HindiSubtitleFont = hasDevanagari
+    ? params.preferences.learningEnabled
+      ? params.preferences.preferredFont
+      : templateDef.fontFamily
+    : 'Plus Jakarta Sans';
+
+  const slide: ReelSlide = {
+    id: `tpl-${templateDef.id}`,
+    name: templateDef.name,
+    imageUrl: templateDef.backdropUrl || '',
+    mediaType: templateDef.backdropUrl ? 'image' : 'gradient',
+    gradientColors: templateDef.gradientColors,
+    duration: blank.duration,
+    zoom: 1.06,
+    panX: 0,
+    panY: 0,
+    fitMode: 'cover',
+    effect: 'zoom-in',
+    transition: memoryRec.recommendedTransition || templateDef.transition,
+  };
+
+  const firstLineTitle = splitShayariLines(fullText)[0]?.slice(0, 44) || 'AI Shayari Reel';
+
+  return {
+    ...blank,
+    ownerScope: params.uid ? `uid:${params.uid}:project` : 'guest:project',
+    isDemo: false,
+    title: params.title?.trim() || firstLineTitle,
+    shayariText: fullText,
+    emotion: chosenEmotion,
+    reelTemplate: chosenTplChoice,
+    effectIntensity: templateDef.effectIntensity,
+    particleType: chosenParticle,
+    globalTransition: memoryRec.recommendedTransition || templateDef.transition,
+    visualEffects: memoryRec.recommendedVisualEffects || {},
+    caption: params.caption?.trim() || '',
+    hashtags:
+      params.hashtags && params.hashtags.length > 0
+        ? params.hashtags
+        : hasDevanagari
+          ? ['#ReelSuno', '#HindiShayari', '#ShayariReels']
+          : ['#ReelSuno', '#PoetryReels', '#Shayari'],
+    slides: [slide],
+    scenePlan: scenes,
+    kineticPlan,
+    subtitles: cues,
+    music: matchingTrack
+      ? {
+          ...blank.music,
+          source: 'library',
+          trackId: matchingTrack.id,
+          title: matchingTrack.title,
+          category: matchingTrack.category,
+          detectedBpm: matchingTrack.bpm,
+          sourceLabel: matchingTrack.sourceLabel,
+          licenseInfo: matchingTrack.licenseInfo,
+          attribution: matchingTrack.attribution,
+          volume: params.preferences.learningEnabled
+            ? params.preferences.preferredMusicVolume
+            : emotionPreset.suggestedMusicVolume,
+        }
+      : blank.music,
+    subtitleStyle: {
+      ...blank.subtitleStyle,
+      fontFamily: resolvedFont,
+      fontSize: params.preferences.learningEnabled
+        ? params.preferences.preferredFontSize
+        : blank.subtitleStyle.fontSize,
+      textAlign: params.preferences.preferredTextAlign,
+      textColor: templateDef.textColor,
+      highlightColor: templateDef.highlightColor,
+      glowColor: templateDef.glowColor,
+      animation: chosenAnimation,
+      useEmojis: params.preferences.preferredUseEmojis,
+    },
+  };
+}
+
+function isNewShayariRequest(low: string): boolean {
+  const hasCreationVerb =
+    /\b(write|compose|generate|create|give me|likh|likho|likhiye|banao|bana do|bna do|sunao|de do|nayi|new|improve my|rewrite|reshare)\b/.test(
+      low
+    );
+  const hasPoetryNoun = /\b(shayari|poetry|sher|ghazal|poem|lines|kavita|nazm|couplet|verse)\b/.test(
+    low
+  );
+  const isTurnExistingIntoReel =
+    /(is|this|iss|ye|yeh|upar|upper|above|that)\s*(shayari|poetry|lines|poem|text)?\s*(ki|ka|se|ke|from|with|into)?\s*(reel|video)/.test(
+      low
+    ) ||
+    /^(turn|convert|make|create)\s*(this|it)\s*(shayari)?\s*(into|as)?\s*(a\s*)?(reel|video)/.test(
+      low
+    );
+  const isNonPoetryEdit =
+    /\b(template|music|song|gaana|animation|glow|background|backdrop|volume|particles)\b/.test(
+      low
+    ) && !hasPoetryNoun;
+
+  return hasCreationVerb && hasPoetryNoun && !isTurnExistingIntoReel && !isNonPoetryEdit;
+}
+
+function isCreateReelFromConversationRequest(low: string): boolean {
+  return (
+    /(is|this|iss|ye|yeh|upar|above|that)\s*(shayari|poetry|lines|poem|text)?\s*(ki|ka|se|par|pe|for|into|with)?\s*(ek\s*)?(reel|video)\s*(banao|bana do|banaye|bna do|create|make|generate|convert)?/.test(
+      low
+    ) ||
+    /(reel|video)\s*(banao|bana do|create|make|generate)\s*(is|this|iss|ye|yeh)?\s*(shayari|poetry|lines|poem|text)?/.test(
+      low
+    ) ||
+    /(turn|convert|make)\s*(this|it|is shayari|that)\s*(into|to|as)\s*(a\s*)?(reel|video)/.test(
+      low
+    )
+  );
+}
+
+function extractShayariFromConversation(
+  currentInput: string,
+  history: AssistantChatMessage[]
+): AssistantShayariDraft | null {
+  // 1. If user pasted multi-line Shayari inside the current message alongside "iski reel banao"
+  const currentLines = currentInput
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter((l) => l && !isCreateReelFromConversationRequest(l.toLowerCase()));
+  if (currentLines.length >= 2) {
+    const joined = currentLines.join('\n');
+    const detected = detectEmotionFromText(joined, 'romantic');
+    return {
+      title: currentLines[0].slice(0, 44),
+      emotion: detected.emotion,
+      lines: joined,
+      providerLabel: 'Conversation',
+    };
+  }
+
+  // 2. Search backwards in conversation history for generated drafts or pasted Shayari
+  const prior = history.slice(0, -1);
+  for (let i = prior.length - 1; i >= 0; i--) {
+    const msg = prior[i];
+    if (msg.shayariDraft?.lines?.trim()) {
+      return msg.shayariDraft;
+    }
+    const text = (msg.text || '').trim();
+    if (!text || msg.isError) continue;
+    const msgLines = text
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (msg.role === 'user') {
+      const lowMsg = text.toLowerCase();
+      const looksLikeCommand =
+        isNewShayariRequest(lowMsg) ||
+        isCreateReelFromConversationRequest(lowMsg) ||
+        /\b(music|volume|glow|template|background)\b/.test(lowMsg);
+      if (!looksLikeCommand && (msgLines.length >= 2 || text.length >= 35)) {
+        const detected = detectEmotionFromText(text, 'romantic');
+        return {
+          title: msgLines[0]?.slice(0, 44) || 'My Shayari Reel',
+          emotion: detected.emotion,
+          lines: text,
+          providerLabel: 'Conversation',
+        };
+      }
+    } else if (msg.role === 'assistant' && msgLines.length >= 2) {
+      const lowMsg = text.toLowerCase();
+      const isBoilerplate =
+        /(not configured|could not|studio ready track|reelsuno|apni shayari|conversation mein)/.test(
+          lowMsg
+        );
+      if (!isBoilerplate && msgLines.length <= 6) {
+        const detected = detectEmotionFromText(text, 'romantic');
+        return {
+          title: msgLines[0].slice(0, 44),
+          emotion: detected.emotion,
+          lines: msgLines.join('\n'),
+          providerLabel: 'Conversation',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function probeLiveCapabilities(
+  ctx: CompanionContext
+): Promise<{ reachable: boolean; aiConfigured: boolean }> {
+  if (ctx.capabilities.aiProviderConfigured) {
+    return { reachable: true, aiConfigured: true };
+  }
+  try {
+    const resp = await apiFetch('/api/status', { signal: AbortSignal.timeout(12000) });
+    if (!resp.ok) {
+      return { reachable: false, aiConfigured: false };
+    }
+    const data = (await resp.json()) as Record<string, unknown>;
+    const updated: ServerCapabilityStatus = {
+      mp3EncoderAvailable: Boolean(data.mp3EncoderAvailable),
+      ffmpegVideoAvailable: Boolean(data.ffmpegVideoAvailable),
+      ffprobeAvailable: Boolean(data.ffprobeAvailable),
+      maxVideoUploadMb: typeof data.maxVideoUploadMb === 'number' ? data.maxVideoUploadMb : undefined,
+      imageSearchConfigured: Boolean(data.imageSearchConfigured),
+      youtubeApiConfigured: Boolean(data.youtubeApiConfigured),
+      aiProviderConfigured: Boolean(data.aiProviderConfigured),
+      aiProviderName:
+        data.aiProviderName === 'gemini' || data.aiProviderName === 'openai'
+          ? data.aiProviderName
+          : null,
+      geminiConfigured: Boolean(data.geminiConfigured),
+      openaiConfigured: Boolean(data.openaiConfigured),
+      chatgptOAuthSupported: Boolean(data.chatgptOAuthSupported),
+      chatgptOAuthNote:
+        typeof data.chatgptOAuthNote === 'string' ? data.chatgptOAuthNote : undefined,
+    };
+    ctx.onCapabilitiesDetected?.(updated);
+    return { reachable: true, aiConfigured: Boolean(updated.aiProviderConfigured) };
+  } catch {
+    return { reachable: false, aiConfigured: false };
+  }
+}
+
 export async function processCompanionMessage(
   rawInput: string,
   ctx: CompanionContext
@@ -1411,20 +1705,61 @@ export async function processCompanionMessage(
     };
   }
 
-  // 4. AI Shayari Writing / Rewriting (strictly gated on real AI provider availability)
-  const asksToWriteShayari =
-    /(likh|likho|write|compose|generate|nayi shayari|new shayari|improve my shayari|rewrite)/.test(
-      low
-    ) && !/template|music|animation|effect/.test(low);
-
-  if (asksToWriteShayari) {
-    if (!ctx.capabilities.aiProviderConfigured) {
+  // 4A. Turn Shayari from the conversation into a NEW reel draft directly
+  if (isCreateReelFromConversationRequest(low) && !isNewShayariRequest(low)) {
+    const convDraft = extractShayariFromConversation(input, ctx.history);
+    if (!convDraft) {
       return {
         replyText: hinglish
-          ? 'Abhi ReelSuno par koi external AI writer (GPT ya Gemini) configured nahi hai, isliye main nayi AI-generated shayari bana kar fake nahi dikhaunga.\n\nAap yeh kar sakte hain:\n• Shayari Reel Maker mein apni khud ki lines likhein ya preset themes mein se chunein.\n• Agar aap apni shayari paste karenge toh main uska emotion samajhkar best template, music aur kinetic animations set kar dunga.'
-          : 'No external AI writing model (GPT or Gemini) is currently configured on ReelSuno, so I will not simulate AI-generated poetry.\n\nWhat you can do right now:\n• Write or paste your own lines in Shayari Reel Maker (or load a sample theme).\n• Ask me to analyze your Shayari’s mood and apply the best template, animations, and music.',
+          ? 'Conversation mein abhi koi Shayari nahi mili. Pehle apni Shayari yahan bhejein ya likhwayein (jaise "Hindi romantic Shayari likho"), phir main turant uski nayi reel bana dunga.'
+          : 'I could not find a Shayari in our conversation yet. Paste your lines here or ask me to write one first, and I will build a new reel right away.',
         actionsApplied: [],
         pendingProposals: [],
+      };
+    }
+
+    return {
+      replyText: hinglish
+        ? 'Is Shayari se aapki nayi reel draft तैयार karke Shayari Reel Maker mein khol di hai — ab aap background, music aur animations edit kar sakte hain.'
+        : 'I created a new reel draft with that Shayari and opened it in Shayari Reel Maker — you can edit the background, music, effects, or export right away.',
+      actionsApplied: [
+        {
+          id: `act-newreel-conv-${Date.now()}`,
+          label: `Created new reel "${convDraft.title}"`,
+        },
+      ],
+      pendingProposals: [],
+      shayariDraft: convDraft,
+      createNewReelDraft: convDraft,
+      navigationTarget: 'maker',
+    };
+  }
+
+  // 4B. AI Shayari Writing / Rewriting -> generate genuinely via server & create NEW reel draft
+  const asksToWriteShayari = isNewShayariRequest(low);
+
+  if (asksToWriteShayari) {
+    const liveStatus = await probeLiveCapabilities(ctx);
+    if (!liveStatus.reachable) {
+      return {
+        replyText: hinglish
+          ? 'AI backend server abhi connect nahi ho paaya (ho sakta hai Render server wake up ho raha ho). Kuch second baad Retry dabayein.'
+          : 'Could not reach the AI server right now (it may be waking up). Please tap Retry in a moment.',
+        actionsApplied: [],
+        pendingProposals: [],
+        isError: true,
+        retryText: input,
+      };
+    }
+    if (!liveStatus.aiConfigured) {
+      return {
+        replyText: hinglish
+          ? 'Backend server par abhi AI provider key (GEMINI_API_KEY) configured nahi hai, isliye nayi AI Shayari generate nahi ho sakti. Aap Shayari Reel Maker mein khud apni lines likh sakte hain ya local commands se reel edit kar sakte hain.'
+          : 'The backend AI provider key (GEMINI_API_KEY) is not configured on the server yet, so AI Shayari generation is currently unavailable. You can still write your own lines in Shayari Reel Maker and edit reels with local commands.',
+        actionsApplied: [],
+        pendingProposals: [],
+        isError: true,
+        retryText: input,
       };
     }
 
@@ -1494,10 +1829,19 @@ export async function processCompanionMessage(
         providerLabel,
       };
       return {
-        replyText: draft.lines,
-        actionsApplied: [],
+        replyText: hinglish
+          ? `${draft.lines}\n\nIs Shayari ke saath nayi reel draft Shayari Reel Maker mein khol di hai — ab aap preview, music aur effects edit kar sakte hain.`
+          : `${draft.lines}\n\nI created a new reel draft with this Shayari and opened it in Shayari Reel Maker.`,
+        actionsApplied: [
+          {
+            id: `act-newreel-${Date.now()}`,
+            label: `Created new reel "${draft.title}"`,
+          },
+        ],
         pendingProposals: [],
         shayariDraft: draft,
+        createNewReelDraft: draft,
+        navigationTarget: 'maker',
         providerLabel,
       };
     } catch {
@@ -1676,18 +2020,19 @@ export async function processCompanionMessage(
     };
   }
 
-  // 7. If an external AI provider (Gemini / OpenAI) is configured, run genuine backend conversational AI
+  // 7. Deterministic ReelSuno editor commands before falling back to AI / status notice
+  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
+
+  // 8. If an external AI provider (Gemini / OpenAI) is configured (or woke up), run genuine backend conversational AI
   if (ctx.capabilities.aiProviderConfigured) {
     return await callBackendConversationalAssistant(input, ctx, lang);
   }
 
-  // 8. Deterministic ReelSuno editor commands first (so "Background change karo", "Music thoda kam karo" never get hijacked)
-  const cmdRes = processCreativeAssistantCommand(input, ctx.project, ctx.preferences, ctx.currentTime);
   if (cmdRes.actionsApplied.length > 0 || (cmdRes.failedParts && cmdRes.failedParts.length > 0)) {
     return cmdRes;
   }
 
-  // 9. Offline / no-LLM fallback: Website & Feature Knowledge Questions
+  // 9. Website & Feature Knowledge Questions
   const webAns = answerWebsiteQuestion({
     query: input,
     activeSection: ctx.activeSection,
@@ -1704,11 +2049,17 @@ export async function processCompanionMessage(
     };
   }
 
-  // 10. Honest unavailable notice when user asks a conversational question without configured GPT/Gemini
+  // 10. Probe server once in case Render woke up after initial load
+  const recheck = await probeLiveCapabilities(ctx);
+  if (recheck.aiConfigured) {
+    return await callBackendConversationalAssistant(input, ctx, lang);
+  }
+
+  // 11. Honest unavailable notice when user asks a conversational question without configured GPT/Gemini
   return {
     replyText: hinglish
-      ? 'Abhi AI chat service active nahi hai, par aap seedhe commands de sakte hain — jaise "Music thoda kam karo", "Golden glow lagao", "Background change karo", ya "Romantic look do".'
-      : 'AI chat is not configured right now, though you can still ask for direct edits like "Lower the music", "Add golden glow", "Change the background", or "Give it a romantic look".',
+      ? 'Server par AI conversation key abhi configured nahi hai, par aap seedhe editing commands de sakte hain (jaise "Music thoda kam karo", "Golden glow lagao", "Background change karo", "Romantic look do") ya "Is Shayari ki reel banao" bolkar nayi reel bana sakte hain.'
+      : 'AI chat is not configured on the backend right now, though direct editing commands (like "Lower the music", "Add golden glow", "Change the background") and "Create a reel from this Shayari" work right away.',
     actionsApplied: [],
     pendingProposals: [],
   };

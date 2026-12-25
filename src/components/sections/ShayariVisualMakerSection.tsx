@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -101,6 +101,14 @@ export const ShayariVisualMakerSection: React.FC<ShayariVisualMakerSectionProps>
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [statusNote, setStatusNote] = useState('');
   const [createdBanner, setCreatedBanner] = useState('');
+
+  useEffect(() => {
+    setSelectedTemplate(project.reelTemplate || 'ai-auto');
+    setMoodMode(project.emotion || 'auto');
+    setCreatedBanner('');
+    // Only resync template/mood selector when switching to another reel project
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
 
   const flashNote = (msg: string) => {
     setStatusNote(msg);

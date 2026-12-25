@@ -21,6 +21,7 @@ import type { User } from 'firebase/auth';
 import type {
   AssistantChatMessage,
   AssistantConversation,
+  AssistantShayariDraft,
   CreativePreferencesState,
   DashboardSection,
   FavoriteShayariItem,
@@ -39,10 +40,12 @@ import type {
   UserProfileRecord,
 } from './types/reel';
 import {
+  ORIGINAL_STARTER_SHAYARI,
   createBlankProject,
   createLabelledDemoProject,
 } from './lib/sampleTemplates';
 import {
+  buildNewReelDraftFromShayari,
   createDefaultCreativePreferences,
 } from './lib/assistantEngine';
 import {
@@ -1217,6 +1220,80 @@ export default function App() {
     }
   }, []);
 
+  const handleCreateReelFromShayariDraft = useCallback(
+    async (draft: AssistantShayariDraft) => {
+      const uid = activeUidRef.current;
+
+      // Preserve the active outgoing reel if it has user-entered or modified content
+      const hasOutgoingUserContent =
+        project.shayariText.trim().length > 0 &&
+        (!project.id.startsWith('starter-') ||
+          project.shayariText.trim() !== ORIGINAL_STARTER_SHAYARI.Sad.shayariText.trim());
+      let preservedOutgoing: ReelProject | null = null;
+      if (hasOutgoingUserContent) {
+        preservedOutgoing = {
+          ...project,
+          ownerScope: uid ? `uid:${uid}:project` : 'guest:project',
+          isDemo: false,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveProjectLocal(preservedOutgoing, uid).catch(() => undefined);
+        if (firebaseUser) {
+          syncProjectToCloudFirestore(preservedOutgoing).catch(() => undefined);
+        }
+      }
+
+      const newReel = buildNewReelDraftFromShayari({
+        title: draft.title,
+        lines: draft.lines,
+        emotion: draft.emotion,
+        caption: draft.caption,
+        hashtags: draft.hashtags,
+        resolution: studioPrefs.defaultResolution,
+        duration: studioPrefs.defaultDuration,
+        preferences: creativePrefs,
+        individualMemory,
+        globalIntelligence,
+        uid,
+      });
+
+      await saveProjectLocal(newReel, uid).catch(() => undefined);
+      setProjects((prev) => {
+        const filtered = prev.filter(
+          (p) => p.id !== newReel.id && (!preservedOutgoing || p.id !== preservedOutgoing.id)
+        );
+        return preservedOutgoing ? [newReel, preservedOutgoing, ...filtered] : [newReel, ...filtered];
+      });
+      if (firebaseUser) {
+        syncProjectToCloudFirestore(newReel).catch(() => undefined);
+      }
+
+      setProject(newReel);
+      setStudioPanelMode('default');
+      setActiveSection('maker');
+      handleStartPreview();
+
+      handleRecordLearningEvent({
+        project: newReel,
+        eventType: 'reel_generated',
+        source: 'ReelSunoAI',
+      });
+      flashToast(`Created new reel "${newReel.title}"`);
+    },
+    [
+      project,
+      firebaseUser,
+      studioPrefs.defaultResolution,
+      studioPrefs.defaultDuration,
+      creativePrefs,
+      individualMemory,
+      globalIntelligence,
+      handleStartPreview,
+      handleRecordLearningEvent,
+      flashToast,
+    ]
+  );
+
   const showPreview =
     ['maker', 'kinetic', 'assistant', 'music', 'voice', 'library'].includes(activeSection) ||
     studioPanelMode !== 'default';
@@ -1499,6 +1576,8 @@ export default function App() {
                   onDeleteConversation={handleDeleteConversation}
                   onUpdateActiveMessages={handleUpdateActiveMessages}
                   onNavigateSection={handleNavigate}
+                  onCreateReelFromShayari={handleCreateReelFromShayariDraft}
+                  onCapabilitiesDetected={setCapabilities}
                 />
               ) : activeSection === 'music' ? (
                 <MusicAudioStudioSection
@@ -1802,6 +1881,8 @@ export default function App() {
           onUpdateProject={updateProject}
           onHistoryChange={handleUpdateActiveMessages}
           onRecordLearningEvent={handleRecordLearningEvent}
+          onCreateReelFromShayari={handleCreateReelFromShayariDraft}
+          onCapabilitiesDetected={setCapabilities}
         />
       )}
 
