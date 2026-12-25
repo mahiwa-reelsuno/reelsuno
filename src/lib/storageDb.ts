@@ -271,7 +271,34 @@ export async function deleteFavoriteShayariLocal(favId: string): Promise<void> {
 }
 
 // ── User-Isolated Creative Preferences & Learning Memory ──
-export async function loadCreativePreferencesLocal(uid?: string | null): Promise<CreativePreferencesState> {
+const PENDING_PREFS_SYNC_PREFIX = 'reelsuno_prefs_pending_sync_v1:';
+
+export function markPrefsPendingSyncLocal(uid: string | null | undefined, pending: boolean): void {
+  if (!uid) return;
+  try {
+    if (pending) {
+      localStorage.setItem(`${PENDING_PREFS_SYNC_PREFIX}${uid}`, new Date().toISOString());
+    } else {
+      localStorage.removeItem(`${PENDING_PREFS_SYNC_PREFIX}${uid}`);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function hasPrefsPendingSyncLocal(uid: string | null | undefined): boolean {
+  if (!uid) return false;
+  try {
+    return Boolean(localStorage.getItem(`${PENDING_PREFS_SYNC_PREFIX}${uid}`));
+  } catch {
+    return false;
+  }
+}
+
+export async function loadCreativePreferencesRecordLocal(uid?: string | null): Promise<{
+  prefs: CreativePreferencesState;
+  hasStoredLocal: boolean;
+}> {
   const key = scopedKey(uid, 'prefs');
   try {
     const db = await openDatabase();
@@ -282,24 +309,32 @@ export async function loadCreativePreferencesLocal(uid?: string | null): Promise
         db.close();
         const found = req.result as (CreativePreferencesState & { id: string }) | undefined;
         if (!found) {
-          resolve(createDefaultCreativePreferences());
+          resolve({ prefs: createDefaultCreativePreferences(), hasStoredLocal: false });
           return;
         }
         resolve({
-          ...createDefaultCreativePreferences(),
-          ...found,
-          id: 'default',
-          savedEntries: Array.isArray(found.savedEntries) ? found.savedEntries : [],
+          prefs: {
+            ...createDefaultCreativePreferences(),
+            ...found,
+            id: 'default',
+            savedEntries: Array.isArray(found.savedEntries) ? found.savedEntries : [],
+          },
+          hasStoredLocal: true,
         });
       };
       req.onerror = () => {
         db.close();
-        resolve(createDefaultCreativePreferences());
+        resolve({ prefs: createDefaultCreativePreferences(), hasStoredLocal: false });
       };
     });
   } catch {
-    return createDefaultCreativePreferences();
+    return { prefs: createDefaultCreativePreferences(), hasStoredLocal: false };
   }
+}
+
+export async function loadCreativePreferencesLocal(uid?: string | null): Promise<CreativePreferencesState> {
+  const { prefs } = await loadCreativePreferencesRecordLocal(uid);
+  return prefs;
 }
 
 export async function saveCreativePreferencesLocal(
@@ -309,7 +344,7 @@ export async function saveCreativePreferencesLocal(
   await putRecord(STORE_CREATIVE_PREFS, {
     ...prefs,
     id: scopedKey(uid, 'prefs'),
-    updatedAt: new Date().toISOString(),
+    updatedAt: prefs.updatedAt || new Date().toISOString(),
   });
 }
 

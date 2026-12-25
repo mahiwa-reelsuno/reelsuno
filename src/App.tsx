@@ -60,6 +60,7 @@ import {
   deleteSavedAudioLocal,
   deleteSavedMusicTrackLocal,
   enqueuePendingLearningEventLocal,
+  hasPrefsPendingSyncLocal,
   listFavoriteShayariLocal,
   listFeedbackLocal,
   listPendingLearningEventsLocal,
@@ -68,11 +69,12 @@ import {
   listSavedAudioLocal,
   listSavedMusicTracksLocal,
   loadAssistantHistoryLocal,
-  loadCreativePreferencesLocal,
+  loadCreativePreferencesRecordLocal,
   loadGlobalIntelligenceCacheLocal,
   loadIndividualCreativeMemoryLocal,
   loadStudioPreferences,
   markMusicTrackUsedLocal,
+  markPrefsPendingSyncLocal,
   removePendingLearningEventLocal,
   resetCreativePreferencesLocal,
   saveAssistantHistoryLocal,
@@ -87,11 +89,13 @@ import {
   toggleFavoriteMusicTrackLocal,
 } from './lib/storageDb';
 import {
+  FRIENDLY_SYNC_PENDING_HI,
   deleteFavoriteShayariFromCloud,
   deleteFeedbackFromCloud,
   deleteProjectFromCloudFirestore,
   deleteSavedAudioFromCloud,
   ensureUserProfileInFirestore,
+  extractDeveloperSyncDetail,
   fetchCreativePreferencesFromCloud,
   fetchFavoriteShayariFromCloud,
   fetchFeedbackFromCloud,
@@ -102,6 +106,7 @@ import {
   isStandaloneFirebaseConfigured,
   publishOwnerDashboardSnapshotCloud,
   recordSanitizedLearningEventToCloud,
+  resolveCreativePreferencesConflict,
   subscribeToFirebaseAuth,
   syncCreativePreferencesToCloud,
   syncFeedbackToCloud,
@@ -109,6 +114,7 @@ import {
   syncProjectToCloudFirestore,
   syncSavedAudioMetadataToCloud,
   syncSavedMusicMetadataToCloud,
+  waitForFirebaseAuthReady,
 } from './lib/firebaseOptional';
 import { runCombinedAIDirector } from './lib/combinedDirector';
 import { VerticalReelPreview } from './components/VerticalReelPreview';
@@ -183,7 +189,8 @@ export default function App() {
   const [feedbackList, setFeedbackList] = useState<UserFeedbackItem[]>([]);
   const [prefsSyncState, setPrefsSyncState] = useState<SyncBadgeState>('local-only');
   const [prefsLastSyncedAt, setPrefsLastSyncedAt] = useState<string | null>(null);
-  const [prefsSyncError, setPrefsSyncError] = useState<string>('');
+  const [prefsSyncDiagnostics, setPrefsSyncDiagnostics] = useState<string>('');
+  const [authReady, setAuthReady] = useState<boolean>(() => !isStandaloneFirebaseConfigured());
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
@@ -196,15 +203,28 @@ export default function App() {
   const sessionIdRef = useRef<string>(`sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const regeneratedCountRef = useRef<number>(0);
   const latestIndividualRef = useRef<IndividualCreativeMemory>(individualMemory);
+  const latestCreativePrefsRef = useRef<CreativePreferencesState>(creativePrefs);
+  const latestFeedbackListRef = useRef<UserFeedbackItem[]>(feedbackList);
   const activeUidRef = useRef<string | null>(null);
   const prevAuthUidRef = useRef<string | null | undefined>(undefined);
   const learningEnabledRef = useRef<boolean>(creativePrefs.learningEnabled);
   const pendingCloudEventsRef = useRef<LearningSessionEvent[]>([]);
   const syncBatchTimerRef = useRef<number | null>(null);
+  const autoPrefsSyncTimerRef = useRef<number | null>(null);
+  const prefsSyncInFlightRef = useRef<Promise<void> | null>(null);
+  const prefsSyncRerunRef = useRef<boolean>(false);
 
   useEffect(() => {
     latestIndividualRef.current = individualMemory;
   }, [individualMemory]);
+
+  useEffect(() => {
+    latestCreativePrefsRef.current = creativePrefs;
+  }, [creativePrefs]);
+
+  useEffect(() => {
+    latestFeedbackListRef.current = feedbackList;
+  }, [feedbackList]);
 
   useEffect(() => {
     activeUidRef.current = firebaseUser?.uid || null;
@@ -246,14 +266,119 @@ export default function App() {
     }
   }, []);
 
-  // Flush pending batch on unmount or page hide
+  const runCoalescedPrefsCloudSync = useCallback(
+    async (targetUid: string, options?: { throwOnError?: boolean }) => {
+      if (!targetUid) return;
+      if (prefsSyncInFlightRef.current) {
+        prefsSyncRerunRef.current = true;
+        return prefsSyncInFlightRef.current;
+      }
+
+      const runner = (async () => {
+        const readyUser = await waitForFirebaseAuthReady();
+        if (!readyUser || readyUser.uid !== targetUid || activeUidRef.current !== targetUid) {
+          if (options?.throwOnError) {
+            throw new Error(FRIENDLY_SYNC_PENDING_HI);
+          }
+          return;
+        }
+
+        setPrefsSyncState('syncing');
+        setPrefsSyncDiagnostics('');
+
+        try {
+          let pass = 0;
+          let lastSyncedAtResult: string | null = null;
+          do {
+            prefsSyncRerunRef.current = false;
+            pass += 1;
+
+            const prefsSnapshot = latestCreativePrefsRef.current;
+            const res = await syncCreativePreferencesToCloud(targetUid, prefsSnapshot);
+            lastSyncedAtResult = res.syncedAt;
+
+            if (latestIndividualRef.current.totalEvents > 0) {
+              await syncIndividualCreativeMemoryToCloud(targetUid, latestIndividualRef.current);
+            }
+            if (pendingCloudEventsRef.current.length > 0) {
+              await flushQueuedLearningBatch(targetUid);
+            }
+            for (const item of latestFeedbackListRef.current) {
+              await syncFeedbackToCloud(targetUid, item);
+            }
+          } while (prefsSyncRerunRef.current && pass < 3 && activeUidRef.current === targetUid);
+
+          if (activeUidRef.current !== targetUid) return;
+          markPrefsPendingSyncLocal(targetUid, false);
+          setPrefsLastSyncedAt(lastSyncedAtResult || new Date().toISOString());
+          setPrefsSyncState('synced');
+          setPrefsSyncDiagnostics('');
+        } catch (err) {
+          const detail = extractDeveloperSyncDetail(err);
+          console.warn('[ReelSuno Cloud Sync]', detail);
+          if (activeUidRef.current === targetUid) {
+            markPrefsPendingSyncLocal(targetUid, true);
+            setPrefsSyncDiagnostics(detail);
+            setPrefsSyncState('error');
+          }
+          if (options?.throwOnError) {
+            throw new Error(FRIENDLY_SYNC_PENDING_HI);
+          }
+        }
+      })();
+
+      prefsSyncInFlightRef.current = runner;
+      try {
+        await runner;
+      } finally {
+        if (prefsSyncInFlightRef.current === runner) {
+          prefsSyncInFlightRef.current = null;
+        }
+      }
+    },
+    [flushQueuedLearningBatch]
+  );
+
+  const scheduleAutoPrefsCloudSync = useCallback(
+    (targetUid: string | null) => {
+      if (!targetUid || activeUidRef.current !== targetUid) return;
+      if (autoPrefsSyncTimerRef.current !== null) {
+        window.clearTimeout(autoPrefsSyncTimerRef.current);
+      }
+      autoPrefsSyncTimerRef.current = window.setTimeout(() => {
+        autoPrefsSyncTimerRef.current = null;
+        if (activeUidRef.current === targetUid) {
+          runCoalescedPrefsCloudSync(targetUid, { throwOnError: false }).catch(() => undefined);
+        }
+      }, 1200);
+    },
+    [runCoalescedPrefsCloudSync]
+  );
+
+  // Clean up debounce timers on unmount
   useEffect(() => {
     return () => {
       if (syncBatchTimerRef.current !== null) {
         window.clearTimeout(syncBatchTimerRef.current);
       }
+      if (autoPrefsSyncTimerRef.current !== null) {
+        window.clearTimeout(autoPrefsSyncTimerRef.current);
+      }
     };
   }, []);
+
+  // Automatically retry pending cloud sync when connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      const uid = activeUidRef.current;
+      if (!uid || !authReady) return;
+      if (hasPrefsPendingSyncLocal(uid)) {
+        runCoalescedPrefsCloudSync(uid, { throwOnError: false }).catch(() => undefined);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [authReady, runCoalescedPrefsCloudSync]);
 
   // Load server capability flags
   useEffect(() => {
@@ -296,150 +421,171 @@ export default function App() {
   }, []);
 
   // Load UID-isolated creative preferences, user work history, self-learning memory, assistant history, feedback & private music library
-  const loadScopedUserData = useCallback(async (uid: string | null) => {
-    if (syncBatchTimerRef.current !== null) {
-      window.clearTimeout(syncBatchTimerRef.current);
-      syncBatchTimerRef.current = null;
-    }
-    pendingCloudEventsRef.current = [];
-    regeneratedCountRef.current = 0;
-
-    const [
-      prefs,
-      hist,
-      fb,
-      musicLib,
-      localIndMem,
-      localGlobalMem,
-      scopedProjects,
-      scopedDownloads,
-      scopedAudio,
-      scopedFavorites,
-    ] = await Promise.all([
-      loadCreativePreferencesLocal(uid),
-      loadAssistantHistoryLocal(uid),
-      listFeedbackLocal(uid),
-      listSavedMusicTracksLocal(uid).catch(() => []),
-      loadIndividualCreativeMemoryLocal(uid),
-      loadGlobalIntelligenceCacheLocal(),
-      listProjectsLocal(uid).catch(() => []),
-      listRenderedDownloads(uid).catch(() => []),
-      listSavedAudioLocal(uid).catch(() => []),
-      listFavoriteShayariLocal(uid).catch(() => []),
-    ]);
-
-    const prevUid = prevAuthUidRef.current;
-    prevAuthUidRef.current = uid;
-    if (prevUid !== undefined && prevUid !== uid) {
-      setProject(scopedProjects.length > 0 ? scopedProjects[0] : createLabelledDemoProject());
-      setCurrentTime(0);
-      setIsPlaying(false);
-    }
-
-    setProjects(scopedProjects);
-    setDownloads(scopedDownloads);
-    setSavedAudio(scopedAudio);
-    setFavorites(scopedFavorites);
-    setCreativePrefs(prefs);
-    setAssistantHistory(hist);
-    setFeedbackList(fb);
-    setSavedMusicTracks(musicLib);
-    setIndividualMemory(localIndMem);
-    latestIndividualRef.current = localIndMem;
-    setGlobalIntelligence(localGlobalMem);
-
-    if (!uid) {
-      setPrefsSyncState('local-only');
-      setPrefsLastSyncedAt(null);
-      setPrefsSyncError('');
-      return;
-    }
-
-    setPrefsSyncError('');
-    try {
-      // Retry any offline queued learning events scoped strictly to this UID
-      const pendingOffline = await listPendingLearningEventsLocal(uid);
-      if (pendingOffline.length > 0) {
-        const offlineEvents = pendingOffline.map((q) => q.event);
-        try {
-          for (const ev of offlineEvents) {
-            await recordSanitizedLearningEventToCloud(uid, ev);
-          }
-          await flushSanitizedEventsToGlobalIntelligenceCloud(uid, offlineEvents);
-          for (const item of pendingOffline) {
-            await removePendingLearningEventLocal(item.id);
-          }
-        } catch {
-          // Will retry next session if still offline/blocked
-        }
+  const loadScopedUserData = useCallback(
+    async (uid: string | null) => {
+      if (syncBatchTimerRef.current !== null) {
+        window.clearTimeout(syncBatchTimerRef.current);
+        syncBatchTimerRef.current = null;
       }
+      if (autoPrefsSyncTimerRef.current !== null) {
+        window.clearTimeout(autoPrefsSyncTimerRef.current);
+        autoPrefsSyncTimerRef.current = null;
+      }
+      pendingCloudEventsRef.current = [];
+      regeneratedCountRef.current = 0;
 
-      const [cloudPrefs, cloudFeedback, cloudIndMem, cloudGlobalMem] = await Promise.all([
-        fetchCreativePreferencesFromCloud(uid),
-        fetchFeedbackFromCloud(uid),
-        fetchIndividualCreativeMemoryFromCloud(uid).catch(() => null),
-        fetchGlobalCreativeIntelligenceFromCloud().catch(() => null),
+      const [
+        prefsRecord,
+        hist,
+        fb,
+        musicLib,
+        localIndMem,
+        localGlobalMem,
+        scopedProjects,
+        scopedDownloads,
+        scopedAudio,
+        scopedFavorites,
+      ] = await Promise.all([
+        loadCreativePreferencesRecordLocal(uid),
+        loadAssistantHistoryLocal(uid),
+        listFeedbackLocal(uid),
+        listSavedMusicTracksLocal(uid).catch(() => []),
+        loadIndividualCreativeMemoryLocal(uid),
+        loadGlobalIntelligenceCacheLocal(),
+        listProjectsLocal(uid).catch(() => []),
+        listRenderedDownloads(uid).catch(() => []),
+        listSavedAudioLocal(uid).catch(() => []),
+        listFavoriteShayariLocal(uid).catch(() => []),
       ]);
 
-      if (cloudPrefs) {
-        const merged: CreativePreferencesState = {
-          ...prefs,
-          ...cloudPrefs,
-          id: 'default',
-          savedEntries: Array.isArray(cloudPrefs.savedEntries)
-            ? cloudPrefs.savedEntries
-            : prefs.savedEntries,
-        };
-        setCreativePrefs(merged);
-        await saveCreativePreferencesLocal(merged, uid);
+      if (activeUidRef.current !== uid) return;
+
+      const { prefs, hasStoredLocal } = prefsRecord;
+      const prevUid = prevAuthUidRef.current;
+      prevAuthUidRef.current = uid;
+      if (prevUid !== undefined && prevUid !== uid) {
+        setProject(scopedProjects.length > 0 ? scopedProjects[0] : createLabelledDemoProject());
+        setCurrentTime(0);
+        setIsPlaying(false);
       }
 
-      if (cloudIndMem && cloudIndMem.totalEvents >= localIndMem.totalEvents) {
-        setIndividualMemory(cloudIndMem);
-        latestIndividualRef.current = cloudIndMem;
-        await saveIndividualCreativeMemoryLocal(cloudIndMem, uid).catch(() => undefined);
-      } else if (localIndMem.totalEvents > (cloudIndMem?.totalEvents ?? 0)) {
-        await syncIndividualCreativeMemoryToCloud(uid, localIndMem).catch(() => undefined);
-      }
+      setProjects(scopedProjects);
+      setDownloads(scopedDownloads);
+      setSavedAudio(scopedAudio);
+      setFavorites(scopedFavorites);
+      setCreativePrefs(prefs);
+      latestCreativePrefsRef.current = prefs;
+      setAssistantHistory(hist);
+      setFeedbackList(fb);
+      latestFeedbackListRef.current = fb;
+      setSavedMusicTracks(musicLib);
+      setIndividualMemory(localIndMem);
+      latestIndividualRef.current = localIndMem;
+      setGlobalIntelligence(localGlobalMem);
 
-      if (cloudGlobalMem && cloudGlobalMem.totalEvents >= localGlobalMem.totalEvents) {
-        setGlobalIntelligence(cloudGlobalMem);
-        await saveGlobalIntelligenceCacheLocal(cloudGlobalMem).catch(() => undefined);
-      }
-
-      if (cloudFeedback.length > 0) {
-        const byId = new Map<string, UserFeedbackItem>();
-        for (const item of fb) byId.set(item.id, item);
-        for (const item of cloudFeedback) {
-          byId.set(item.id, item);
-          await saveFeedbackLocal(item, uid).catch(() => undefined);
-        }
-        const mergedFb = Array.from(byId.values()).sort((a, b) =>
-          b.createdAt.localeCompare(a.createdAt)
-        );
-        setFeedbackList(mergedFb);
-      }
-
-      if (cloudPrefs) {
-        setPrefsSyncState('synced');
-        setPrefsLastSyncedAt(cloudPrefs.updatedAt || new Date().toISOString());
-      } else {
-        setPrefsSyncState('unsynced');
+      if (!uid) {
+        setPrefsSyncState('local-only');
         setPrefsLastSyncedAt(null);
+        setPrefsSyncDiagnostics('');
+        return;
       }
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Missing or insufficient permissions while loading cloud preferences.';
-      setPrefsSyncState('error');
-      setPrefsSyncError(msg);
-    }
-  }, []);
+
+      setPrefsSyncDiagnostics('');
+      try {
+        // Retry any offline queued learning events scoped strictly to this UID
+        const pendingOffline = await listPendingLearningEventsLocal(uid);
+        if (pendingOffline.length > 0) {
+          const offlineEvents = pendingOffline.map((q) => q.event);
+          try {
+            for (const ev of offlineEvents) {
+              await recordSanitizedLearningEventToCloud(uid, ev);
+            }
+            await flushSanitizedEventsToGlobalIntelligenceCloud(uid, offlineEvents);
+            for (const item of pendingOffline) {
+              await removePendingLearningEventLocal(item.id);
+            }
+          } catch {
+            // Will retry next session if still offline/blocked
+          }
+        }
+
+        const [cloudPrefs, cloudFeedback, cloudIndMem, cloudGlobalMem] = await Promise.all([
+          fetchCreativePreferencesFromCloud(uid),
+          fetchFeedbackFromCloud(uid),
+          fetchIndividualCreativeMemoryFromCloud(uid).catch(() => null),
+          fetchGlobalCreativeIntelligenceFromCloud().catch(() => null),
+        ]);
+
+        if (activeUidRef.current !== uid) return;
+
+        const localPendingSync = hasPrefsPendingSyncLocal(uid);
+        const resolution = resolveCreativePreferencesConflict({
+          localPrefs: prefs,
+          hasStoredLocal,
+          localPendingSync,
+          cloudPrefs,
+        });
+
+        setCreativePrefs(resolution.resolvedPrefs);
+        latestCreativePrefsRef.current = resolution.resolvedPrefs;
+        await saveCreativePreferencesLocal(resolution.resolvedPrefs, uid);
+
+        if (cloudIndMem && cloudIndMem.totalEvents >= localIndMem.totalEvents) {
+          setIndividualMemory(cloudIndMem);
+          latestIndividualRef.current = cloudIndMem;
+          await saveIndividualCreativeMemoryLocal(cloudIndMem, uid).catch(() => undefined);
+        } else if (localIndMem.totalEvents > (cloudIndMem?.totalEvents ?? 0)) {
+          await syncIndividualCreativeMemoryToCloud(uid, localIndMem).catch(() => undefined);
+        }
+
+        if (cloudGlobalMem && cloudGlobalMem.totalEvents >= localGlobalMem.totalEvents) {
+          setGlobalIntelligence(cloudGlobalMem);
+          await saveGlobalIntelligenceCacheLocal(cloudGlobalMem).catch(() => undefined);
+        }
+
+        if (cloudFeedback.length > 0) {
+          const byId = new Map<string, UserFeedbackItem>();
+          for (const item of fb) byId.set(item.id, item);
+          for (const item of cloudFeedback) {
+            byId.set(item.id, item);
+            await saveFeedbackLocal(item, uid).catch(() => undefined);
+          }
+          const mergedFb = Array.from(byId.values()).sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt)
+          );
+          setFeedbackList(mergedFb);
+          latestFeedbackListRef.current = mergedFb;
+        }
+
+        if (resolution.shouldUploadToCloud) {
+          markPrefsPendingSyncLocal(uid, true);
+          setPrefsSyncState('unsynced');
+          setPrefsLastSyncedAt(cloudPrefs?.updatedAt || null);
+          scheduleAutoPrefsCloudSync(uid);
+        } else if (cloudPrefs) {
+          markPrefsPendingSyncLocal(uid, false);
+          setPrefsSyncState('synced');
+          setPrefsLastSyncedAt(resolution.resolvedPrefs.updatedAt || new Date().toISOString());
+          setPrefsSyncDiagnostics('');
+        } else {
+          setPrefsSyncState('unsynced');
+          setPrefsLastSyncedAt(null);
+        }
+      } catch (err) {
+        const detail = extractDeveloperSyncDetail(err);
+        console.warn('[ReelSuno Cloud Load]', detail);
+        setPrefsSyncDiagnostics(detail);
+        setPrefsSyncState('error');
+      }
+    },
+    [scheduleAutoPrefsCloudSync]
+  );
 
   // Firebase Auth subscription
   useEffect(() => {
     const unsub = subscribeToFirebaseAuth(async (user) => {
+      activeUidRef.current = user?.uid || null;
+      setAuthReady(true);
       setFirebaseUser(user);
       if (!user) {
         setUserProfile(null);
@@ -603,19 +749,27 @@ export default function App() {
 
   const handleUpdateCreativePrefs = useCallback(
     (updater: (prev: CreativePreferencesState) => CreativePreferencesState) => {
+      const uid = activeUidRef.current;
       setCreativePrefs((prev) => {
         const next = {
           ...updater(prev),
           id: 'default' as const,
           updatedAt: new Date().toISOString(),
         };
-        saveCreativePreferencesLocal(next, firebaseUser?.uid).catch(() => undefined);
+        latestCreativePrefsRef.current = next;
+        saveCreativePreferencesLocal(next, uid).catch(() => undefined);
         return next;
       });
-      setPrefsSyncError('');
-      setPrefsSyncState(firebaseUser ? 'unsynced' : 'local-only');
+      setPrefsSyncDiagnostics('');
+      if (uid) {
+        markPrefsPendingSyncLocal(uid, true);
+        setPrefsSyncState('unsynced');
+        scheduleAutoPrefsCloudSync(uid);
+      } else {
+        setPrefsSyncState('local-only');
+      }
     },
-    [firebaseUser]
+    [scheduleAutoPrefsCloudSync]
   );
 
   const handleApproveProposal = useCallback(
@@ -653,87 +807,81 @@ export default function App() {
   );
 
   const handleResetCreativeMemory = useCallback(async () => {
-    const fresh = await resetCreativePreferencesLocal(firebaseUser?.uid);
-    const freshInd = createDefaultIndividualMemory(firebaseUser?.uid || 'guest');
+    const uid = activeUidRef.current;
+    const fresh = await resetCreativePreferencesLocal(uid);
+    const freshInd = createDefaultIndividualMemory(uid || 'guest');
     setCreativePrefs(fresh);
+    latestCreativePrefsRef.current = fresh;
     setIndividualMemory(freshInd);
     latestIndividualRef.current = freshInd;
-    await saveIndividualCreativeMemoryLocal(freshInd, firebaseUser?.uid).catch(() => undefined);
+    await saveIndividualCreativeMemoryLocal(freshInd, uid).catch(() => undefined);
     pendingCloudEventsRef.current = [];
-    setPrefsSyncError('');
-    if (!firebaseUser) {
+    setPrefsSyncDiagnostics('');
+    if (!uid) {
       setPrefsSyncState('local-only');
       setPrefsLastSyncedAt(null);
       return;
     }
     setPrefsSyncState('syncing');
     try {
-      const res = await syncCreativePreferencesToCloud(firebaseUser.uid, fresh);
-      await syncIndividualCreativeMemoryToCloud(firebaseUser.uid, freshInd, {
+      const readyUser = await waitForFirebaseAuthReady();
+      if (!readyUser || readyUser.uid !== uid) {
+        throw new Error(FRIENDLY_SYNC_PENDING_HI);
+      }
+      const res = await syncCreativePreferencesToCloud(uid, fresh);
+      await syncIndividualCreativeMemoryToCloud(uid, freshInd, {
         allowEmptyReset: true,
       }).catch(() => undefined);
+      await markPrefsPendingSyncLocal(uid, false);
       setPrefsLastSyncedAt(res.syncedAt);
       setPrefsSyncState('synced');
+      setPrefsSyncDiagnostics('');
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Memory reset locally, but failed to update your Firebase account.';
+      const detail = extractDeveloperSyncDetail(err);
+      console.warn('[ReelSuno Memory Reset Sync]', detail);
+      markPrefsPendingSyncLocal(uid, true);
+      setPrefsSyncDiagnostics(detail);
       setPrefsSyncState('error');
-      setPrefsSyncError(msg);
-      throw new Error(msg);
+      throw new Error(FRIENDLY_SYNC_PENDING_HI);
     }
-  }, [firebaseUser]);
+  }, []);
 
   const handleSyncCreativePrefsCloud = useCallback(async () => {
-    if (!firebaseUser) {
+    const uid = activeUidRef.current;
+    if (!uid) {
       setPrefsSyncState('local-only');
-      throw new Error('Sign in first to sync preferences to your account.');
+      throw new Error(FRIENDLY_SYNC_PENDING_HI);
     }
-    setPrefsSyncState('syncing');
-    setPrefsSyncError('');
-    try {
-      const res = await syncCreativePreferencesToCloud(firebaseUser.uid, creativePrefs);
-      if (latestIndividualRef.current.totalEvents > 0) {
-        await syncIndividualCreativeMemoryToCloud(firebaseUser.uid, latestIndividualRef.current);
-      }
-      if (pendingCloudEventsRef.current.length > 0) {
-        await flushQueuedLearningBatch(firebaseUser.uid);
-      }
-      for (const item of feedbackList) {
-        await syncFeedbackToCloud(firebaseUser.uid, item);
-      }
-      setPrefsLastSyncedAt(res.syncedAt);
-      setPrefsSyncState('synced');
-      setPrefsSyncError('');
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Failed to sync preferences to your Firebase account.';
-      setPrefsSyncState('error');
-      setPrefsSyncError(msg);
-      throw new Error(msg);
+    if (autoPrefsSyncTimerRef.current !== null) {
+      window.clearTimeout(autoPrefsSyncTimerRef.current);
+      autoPrefsSyncTimerRef.current = null;
     }
-  }, [firebaseUser, creativePrefs, feedbackList, flushQueuedLearningBatch]);
+    await runCoalescedPrefsCloudSync(uid, { throwOnError: true });
+  }, [runCoalescedPrefsCloudSync]);
 
   const handleImportCreativePreferences = useCallback(
     async (nextPrefs: CreativePreferencesState, nextFeedback: UserFeedbackItem[]) => {
-      await saveCreativePreferencesLocal(nextPrefs, firebaseUser?.uid);
+      const uid = activeUidRef.current;
+      await saveCreativePreferencesLocal(nextPrefs, uid);
       for (const item of nextFeedback) {
-        await saveFeedbackLocal(item, firebaseUser?.uid);
+        await saveFeedbackLocal(item, uid);
       }
       setCreativePrefs(nextPrefs);
+      latestCreativePrefsRef.current = nextPrefs;
       setFeedbackList(nextFeedback);
-      setPrefsSyncError('');
-      setPrefsSyncState(firebaseUser ? 'unsynced' : 'local-only');
-      flashToast(
-        firebaseUser
-          ? 'Imported locally. Click Sync to Account to save to Firebase.'
-          : 'Imported preferences to local browser storage.'
-      );
+      latestFeedbackListRef.current = nextFeedback;
+      setPrefsSyncDiagnostics('');
+      if (uid) {
+        markPrefsPendingSyncLocal(uid, true);
+        setPrefsSyncState('unsynced');
+        scheduleAutoPrefsCloudSync(uid);
+        flashToast('Imported to local storage and queued for Firebase sync.');
+      } else {
+        setPrefsSyncState('local-only');
+        flashToast('Imported preferences to local browser storage.');
+      }
     },
-    [firebaseUser, flashToast]
+    [flashToast, scheduleAutoPrefsCloudSync]
   );
 
   const handleHistoryChange = useCallback(
@@ -746,8 +894,13 @@ export default function App() {
 
   const handleSubmitFeedback = useCallback(
     (item: UserFeedbackItem) => {
-      setFeedbackList((prev) => [item, ...prev]);
-      saveFeedbackLocal(item, firebaseUser?.uid).catch(() => undefined);
+      const uid = activeUidRef.current;
+      setFeedbackList((prev) => {
+        const next = [item, ...prev];
+        latestFeedbackListRef.current = next;
+        return next;
+      });
+      saveFeedbackLocal(item, uid).catch(() => undefined);
       handleRecordLearningEvent({
         project,
         eventType: 'feedback_submitted',
@@ -755,41 +908,45 @@ export default function App() {
         feedbackTags: item.tags,
         source: 'feedback-panel',
       });
-      if (firebaseUser) {
+      if (uid) {
+        markPrefsPendingSyncLocal(uid, true);
         setPrefsSyncState('unsynced');
-        syncFeedbackToCloud(firebaseUser.uid, item).catch((err) => {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Feedback saved locally, but cloud sync failed.';
-          setPrefsSyncState('error');
-          setPrefsSyncError(msg);
-        });
+        syncFeedbackToCloud(uid, item)
+          .then(() => {
+            setPrefsSyncDiagnostics('');
+          })
+          .catch((err) => {
+            const detail = extractDeveloperSyncDetail(err);
+            console.warn('[ReelSuno Feedback Sync]', detail);
+            setPrefsSyncDiagnostics(detail);
+            setPrefsSyncState('error');
+          });
       }
       flashToast('Feedback saved to your learning memory.');
     },
-    [firebaseUser, project, handleRecordLearningEvent, flashToast]
+    [project, handleRecordLearningEvent, flashToast]
   );
 
-  const handleDeleteFeedback = useCallback(
-    async (feedbackId: string) => {
-      await deleteFeedbackLocal(feedbackId);
-      setFeedbackList((prev) => prev.filter((f) => f.id !== feedbackId));
-      if (firebaseUser) {
-        try {
-          await deleteFeedbackFromCloud(firebaseUser.uid, feedbackId);
-        } catch (err) {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Feedback removed locally, but cloud deletion failed.';
-          setPrefsSyncState('error');
-          setPrefsSyncError(msg);
-        }
+  const handleDeleteFeedback = useCallback(async (feedbackId: string) => {
+    const uid = activeUidRef.current;
+    await deleteFeedbackLocal(feedbackId);
+    setFeedbackList((prev) => {
+      const next = prev.filter((f) => f.id !== feedbackId);
+      latestFeedbackListRef.current = next;
+      return next;
+    });
+    if (uid) {
+      try {
+        await deleteFeedbackFromCloud(uid, feedbackId);
+      } catch (err) {
+        const detail = extractDeveloperSyncDetail(err);
+        console.warn('[ReelSuno Feedback Delete]', detail);
+        setPrefsSyncDiagnostics(detail);
+        setPrefsSyncState('error');
+        throw new Error(FRIENDLY_SYNC_PENDING_HI);
       }
-    },
-    [firebaseUser]
-  );
+    }
+  }, []);
 
   const handleSaveAudioItem = useCallback(
     async (item: SavedAudioItem) => {
@@ -1291,24 +1448,28 @@ export default function App() {
                   preferences={creativePrefs}
                   individualMemory={individualMemory}
                   feedbackList={feedbackList}
-                  signedInEmail={firebaseUser?.email || null}
+                  isSignedIn={Boolean(firebaseUser)}
                   syncState={prefsSyncState}
-                  lastSyncedAt={prefsLastSyncedAt}
-                  syncError={prefsSyncError}
                   onUpdatePreferences={handleUpdateCreativePrefs}
                   onDeleteEntry={handleDeletePrefEntry}
                   onResetMemory={handleResetCreativeMemory}
                   onDeleteFeedback={handleDeleteFeedback}
                   onSyncCloud={handleSyncCreativePrefsCloud}
-                  onImportPreferences={handleImportCreativePreferences}
                 />
               ) : activeSection === 'owner-dashboard' ? (
                 <OwnerLearningDashboardSection
                   ownerEmail={firebaseUser?.email || null}
                   emailVerified={Boolean(firebaseUser?.emailVerified)}
                   globalIntelligence={globalIntelligence}
+                  preferences={creativePrefs}
+                  feedbackList={feedbackList}
+                  syncState={prefsSyncState}
+                  lastSyncedAt={prefsLastSyncedAt}
+                  syncDiagnostics={prefsSyncDiagnostics}
                   onRefreshFromCloud={handleRefreshGlobalCloud}
                   onPublishOwnerSnapshot={handlePublishOwnerSnapshot}
+                  onImportPreferences={handleImportCreativePreferences}
+                  onSyncCloud={handleSyncCreativePrefsCloud}
                 />
               ) : activeSection === 'account' ? (
                 <AccountSettingsSection

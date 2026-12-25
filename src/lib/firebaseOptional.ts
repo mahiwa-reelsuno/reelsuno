@@ -84,18 +84,25 @@ export const REELSUNO_FIREBASE_DEFAULTS = {
   hostingSite: 'reelsuno-e37d8',
 } as const;
 
+const viteEnv = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : undefined;
+
 const firebaseEnvConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || '',
+  apiKey: (viteEnv ? import.meta.env.VITE_FIREBASE_API_KEY : undefined)?.trim() || '',
   authDomain:
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || REELSUNO_FIREBASE_DEFAULTS.authDomain,
+    (viteEnv ? import.meta.env.VITE_FIREBASE_AUTH_DOMAIN : undefined)?.trim() ||
+    REELSUNO_FIREBASE_DEFAULTS.authDomain,
   projectId:
-    import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || REELSUNO_FIREBASE_DEFAULTS.projectId,
+    (viteEnv ? import.meta.env.VITE_FIREBASE_PROJECT_ID : undefined)?.trim() ||
+    REELSUNO_FIREBASE_DEFAULTS.projectId,
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || REELSUNO_FIREBASE_DEFAULTS.storageBucket,
+    (viteEnv ? import.meta.env.VITE_FIREBASE_STORAGE_BUCKET : undefined)?.trim() ||
+    REELSUNO_FIREBASE_DEFAULTS.storageBucket,
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ||
+    (viteEnv ? import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID : undefined)?.trim() ||
     REELSUNO_FIREBASE_DEFAULTS.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || REELSUNO_FIREBASE_DEFAULTS.appId,
+  appId:
+    (viteEnv ? import.meta.env.VITE_FIREBASE_APP_ID : undefined)?.trim() ||
+    REELSUNO_FIREBASE_DEFAULTS.appId,
 };
 
 export function isStandaloneFirebaseConfigured(): boolean {
@@ -167,13 +174,42 @@ function ensureFirebaseServices(): { auth: Auth; db: Firestore } | null {
   return authInstance && dbInstance ? { auth: authInstance, db: dbInstance } : null;
 }
 
+let authReadyPromise: Promise<User | null> | null = null;
+
+export function waitForFirebaseAuthReady(): Promise<User | null> {
+  const services = ensureFirebaseServices();
+  if (!services) return Promise.resolve(null);
+  if (services.auth.currentUser) {
+    return Promise.resolve(services.auth.currentUser);
+  }
+  if (!authReadyPromise) {
+    authReadyPromise = (async () => {
+      const maybeAuth = services.auth as Auth & { authStateReady?: () => Promise<void> };
+      if (typeof maybeAuth.authStateReady === 'function') {
+        await maybeAuth.authStateReady();
+        return services.auth.currentUser;
+      }
+      return await new Promise<User | null>((resolve) => {
+        const unsub = onAuthStateChanged(services.auth, (user) => {
+          unsub();
+          resolve(user);
+        });
+      });
+    })();
+  }
+  return authReadyPromise;
+}
+
 export function subscribeToFirebaseAuth(callback: (user: User | null) => void): () => void {
   const services = ensureFirebaseServices();
   if (!services) {
     callback(null);
     return () => undefined;
   }
-  return onAuthStateChanged(services.auth, callback);
+  return onAuthStateChanged(services.auth, (user) => {
+    authReadyPromise = Promise.resolve(user);
+    callback(user);
+  });
 }
 
 export async function signInWithGoogleNewFirebase(): Promise<User> {
@@ -332,14 +368,157 @@ export async function deleteProjectFromCloudFirestore(projectId: string): Promis
 }
 
 // ── Creative Preferences & Learning Memory (UID-isolated) ──
-function formatFirestorePermissionError(err: unknown, path: string, operation: string): Error {
-  const rawMsg = err instanceof Error ? err.message : String(err || 'Firestore request failed.');
-  if (/permission[-_ ]denied|missing or insufficient permissions/i.test(rawMsg)) {
-    return new Error(
-      `Missing or insufficient permissions for ${operation} on "${path}". Deploy the updated rules to reelsuno-e37d8: firebase deploy --only firestore:rules --project reelsuno-e37d8`
-    );
+export class FirestoreDiagnosticError extends Error {
+  developerDetail: string;
+  constructor(userMessage: string, developerDetail: string) {
+    super(userMessage);
+    this.name = 'FirestoreDiagnosticError';
+    this.developerDetail = developerDetail;
   }
-  return new Error(`Firestore ${operation} failed on "${path}": ${rawMsg}`);
+}
+
+export const FRIENDLY_SYNC_SUCCESS_HI = 'आपकी पसंद सुरक्षित और Sync हो गई है।';
+export const FRIENDLY_SYNC_PENDING_HI =
+  'आपकी पसंद अभी इस डिवाइस में सुरक्षित है। Cloud Sync बाद में फिर कोशिश करेगा।';
+
+export function extractDeveloperSyncDetail(err: unknown): string {
+  if (err instanceof FirestoreDiagnosticError) return err.developerDetail;
+  if (err instanceof Error) return err.message;
+  return String(err || 'Unknown sync error');
+}
+
+function formatFirestorePermissionError(
+  err: unknown,
+  path: string,
+  operation: string
+): FirestoreDiagnosticError {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Firestore request failed.');
+  const developerDetail = /permission[-_ ]denied|missing or insufficient permissions/i.test(rawMsg)
+    ? `Missing or insufficient permissions for ${operation} on "${path}". Deploy updated rules: firebase deploy --only firestore:rules --project reelsuno-e37d8`
+    : `Firestore ${operation} failed on "${path}": ${rawMsg}`;
+  console.warn('[ReelSuno Cloud Sync Diagnostic]', developerDetail);
+  return new FirestoreDiagnosticError(FRIENDLY_SYNC_PENDING_HI, developerDetail);
+}
+
+function sanitizeEmotionEffectsForFirestore(
+  raw: CreativePreferencesState['emotionEffects'] | undefined
+): Record<string, Record<string, string | number>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, Record<string, string | number>> = {};
+  const entries = Object.entries(raw).slice(0, 24);
+  for (const [emotionKey, val] of entries) {
+    if (!emotionKey || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const item: Record<string, string | number> = {};
+    if (typeof val.particleType === 'string') {
+      item.particleType = val.particleType.slice(0, 40);
+    }
+    if (typeof val.intensity === 'number' && Number.isFinite(val.intensity)) {
+      item.intensity = Math.max(0, Math.min(100, Math.round(val.intensity)));
+    }
+    if (typeof val.color === 'string') {
+      item.color = val.color.slice(0, 32);
+    }
+    cleaned[emotionKey.slice(0, 40)] = item;
+  }
+  return cleaned;
+}
+
+function sanitizeNumberBound(val: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function resolveCreativePreferencesConflict(params: {
+  localPrefs: CreativePreferencesState;
+  hasStoredLocal: boolean;
+  localPendingSync: boolean;
+  cloudPrefs: Partial<CreativePreferencesState> | null;
+}): {
+  resolvedPrefs: CreativePreferencesState;
+  shouldUploadToCloud: boolean;
+  source: 'cloud' | 'local' | 'merged';
+} {
+  const { localPrefs, hasStoredLocal, localPendingSync, cloudPrefs } = params;
+
+  if (!cloudPrefs) {
+    return {
+      resolvedPrefs: localPrefs,
+      shouldUploadToCloud: hasStoredLocal || localPendingSync,
+      source: 'local',
+    };
+  }
+
+  const normalizedCloud: CreativePreferencesState = {
+    ...localPrefs,
+    ...cloudPrefs,
+    id: 'default',
+    emotionEffects:
+      cloudPrefs.emotionEffects && typeof cloudPrefs.emotionEffects === 'object'
+        ? cloudPrefs.emotionEffects
+        : localPrefs.emotionEffects,
+    savedEntries: Array.isArray(cloudPrefs.savedEntries)
+      ? cloudPrefs.savedEntries
+      : localPrefs.savedEntries,
+    updatedAt:
+      typeof cloudPrefs.updatedAt === 'string' && cloudPrefs.updatedAt
+        ? cloudPrefs.updatedAt
+        : localPrefs.updatedAt,
+  };
+
+  if (!hasStoredLocal) {
+    return {
+      resolvedPrefs: normalizedCloud,
+      shouldUploadToCloud: false,
+      source: 'cloud',
+    };
+  }
+
+  const localMs = Date.parse(localPrefs.updatedAt || '');
+  const cloudMs = Date.parse(normalizedCloud.updatedAt || '');
+  const validLocalMs = Number.isFinite(localMs) ? localMs : 0;
+  const validCloudMs = Number.isFinite(cloudMs) ? cloudMs : 0;
+
+  if (!localPendingSync && validCloudMs >= validLocalMs) {
+    return {
+      resolvedPrefs: normalizedCloud,
+      shouldUploadToCloud: false,
+      source: 'cloud',
+    };
+  }
+
+  if (validCloudMs > validLocalMs && localPendingSync) {
+    // Cloud is strictly newer overall, but keep any brand-new local approved rules created after cloud snapshot
+    const cloudEntryIds = new Set(normalizedCloud.savedEntries.map((e) => e.id));
+    const newerLocalEntries = localPrefs.savedEntries.filter((e) => {
+      if (cloudEntryIds.has(e.id)) return false;
+      const eMs = Date.parse(e.approvedAt || '');
+      return Number.isFinite(eMs) && eMs > validCloudMs;
+    });
+    if (newerLocalEntries.length > 0) {
+      return {
+        resolvedPrefs: {
+          ...normalizedCloud,
+          savedEntries: [...newerLocalEntries, ...normalizedCloud.savedEntries].slice(0, 80),
+          updatedAt: new Date().toISOString(),
+        },
+        shouldUploadToCloud: true,
+        source: 'merged',
+      };
+    }
+    return {
+      resolvedPrefs: normalizedCloud,
+      shouldUploadToCloud: false,
+      source: 'cloud',
+    };
+  }
+
+  // Local changes are newer or pending upload; preserve local edits and sync them up
+  return {
+    resolvedPrefs: localPrefs,
+    shouldUploadToCloud: localPendingSync || validLocalMs > validCloudMs,
+    source: 'local',
+  };
 }
 
 export async function syncCreativePreferencesToCloud(
@@ -347,11 +526,19 @@ export async function syncCreativePreferencesToCloud(
   prefs: CreativePreferencesState
 ): Promise<{ syncedAt: string }> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser) {
-    throw new Error('Sign in with your reelsuno-e37d8 account before syncing preferences.');
+  if (!services) {
+    throw new FirestoreDiagnosticError(
+      FRIENDLY_SYNC_PENDING_HI,
+      'Firebase configuration missing for project reelsuno-e37d8.'
+    );
   }
-  if (services.auth.currentUser.uid !== uid) {
-    throw new Error('Account mismatch detected. Sign in again before syncing.');
+
+  const readyUser = await waitForFirebaseAuthReady();
+  if (!readyUser || readyUser.uid !== uid) {
+    throw new FirestoreDiagnosticError(
+      FRIENDLY_SYNC_PENDING_HI,
+      'Firebase authentication is not ready or signed-in UID does not match target document.'
+    );
   }
 
   const now = new Date().toISOString();
@@ -373,21 +560,20 @@ export async function syncCreativePreferencesToCloud(
       ownerId: uid,
       learningEnabled: Boolean(prefs.learningEnabled),
       preferredFont: String(prefs.preferredFont || 'Tiro Devanagari Hindi').slice(0, 60),
-      preferredFontSize: Math.max(24, Math.min(100, Number(prefs.preferredFontSize) || 56)),
+      preferredFontSize: Math.round(sanitizeNumberBound(prefs.preferredFontSize, 24, 100, 56)),
       preferredTextAlign: safeAlign,
       preferredTextColor: String(prefs.preferredTextColor || '#FFFFFF').slice(0, 32),
       preferredHighlightColor: String(prefs.preferredHighlightColor || '#FDE68A').slice(0, 32),
       preferredGlowColor: String(prefs.preferredGlowColor || '#F472B6').slice(0, 32),
       preferredAnimation: String(prefs.preferredAnimation || 'glow').slice(0, 40),
-      preferredAnimationSpeed: Math.max(0.5, Math.min(2.5, Number(prefs.preferredAnimationSpeed) || 1)),
+      preferredAnimationSpeed: sanitizeNumberBound(prefs.preferredAnimationSpeed, 0.5, 2.5, 1),
       preferredTransition: String(prefs.preferredTransition || 'crossfade').slice(0, 40),
-      preferredMusicVolume: Math.max(0, Math.min(100, Number(prefs.preferredMusicVolume) || 0)),
-      preferredVoiceVolume: Math.max(0, Math.min(150, Number(prefs.preferredVoiceVolume) || 100)),
+      preferredMusicVolume: Math.round(sanitizeNumberBound(prefs.preferredMusicVolume, 0, 100, 48)),
+      preferredVoiceVolume: Math.round(sanitizeNumberBound(prefs.preferredVoiceVolume, 0, 150, 100)),
       preferredDuration: safeDuration,
       preferredUseEmojis: prefs.preferredUseEmojis !== false,
-      preferredEffectIntensity: Math.max(0, Math.min(100, Number(prefs.preferredEffectIntensity) || 0)),
-      emotionEffects:
-        prefs.emotionEffects && typeof prefs.emotionEffects === 'object' ? prefs.emotionEffects : {},
+      preferredEffectIntensity: Math.round(sanitizeNumberBound(prefs.preferredEffectIntensity, 0, 100, 75)),
+      emotionEffects: sanitizeEmotionEffectsForFirestore(prefs.emotionEffects),
       updatedAt: now,
     });
   } catch (err) {
@@ -430,7 +616,9 @@ export async function fetchCreativePreferencesFromCloud(
   uid: string
 ): Promise<Partial<CreativePreferencesState> | null> {
   const services = ensureFirebaseServices();
-  if (!services || !services.auth.currentUser || services.auth.currentUser.uid !== uid) return null;
+  if (!services) return null;
+  const readyUser = await waitForFirebaseAuthReady();
+  if (!readyUser || readyUser.uid !== uid) return null;
 
   let prefData: Partial<CreativePreferencesState> = {};
   let hasPrefDoc = false;
@@ -447,6 +635,7 @@ export async function fetchCreativePreferencesFromCloud(
   let memData: {
     savedEntries?: CreativePreferencesState['savedEntries'];
     learningEnabled?: boolean;
+    updatedAt?: string;
   } = {};
   let hasMemDoc = false;
   try {
@@ -456,6 +645,7 @@ export async function fetchCreativePreferencesFromCloud(
       memData = memSnap.data() as {
         savedEntries?: CreativePreferencesState['savedEntries'];
         learningEnabled?: boolean;
+        updatedAt?: string;
       };
     }
   } catch (err) {

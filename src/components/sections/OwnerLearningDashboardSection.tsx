@@ -5,17 +5,24 @@ import {
   Brain,
   CheckCircle2,
   Clock,
+  Download,
   Layers,
   Lightbulb,
   Lock,
   Music,
   RefreshCw,
   ShieldCheck,
+  Sliders,
   Sparkles,
   ThumbsDown,
   TrendingUp,
+  Upload,
 } from 'lucide-react';
-import type { GlobalCreativeIntelligence } from '../../types/reel';
+import type {
+  CreativePreferencesState,
+  GlobalCreativeIntelligence,
+  UserFeedbackItem,
+} from '../../types/reel';
 import { EMOTION_PRESETS, REEL_TEMPLATES } from '../../lib/creativeDirector';
 import {
   MIN_GLOBAL_CONFIDENCE,
@@ -26,24 +33,53 @@ import {
   getTopTemplateRanking,
   isVerifiedOwnerAccount,
 } from '../../lib/learningEngine';
+import {
+  buildPreferencesExportPayload,
+  validateImportedPreferencesPayload,
+} from '../../lib/preferencesPortability';
 
 interface OwnerLearningDashboardSectionProps {
   ownerEmail: string | null;
   emailVerified: boolean;
   globalIntelligence: GlobalCreativeIntelligence;
+  preferences: CreativePreferencesState;
+  feedbackList: UserFeedbackItem[];
+  syncState: 'local-only' | 'unsynced' | 'syncing' | 'synced' | 'error';
+  lastSyncedAt: string | null;
+  syncDiagnostics: string;
   onRefreshFromCloud: () => Promise<void>;
   onPublishOwnerSnapshot: () => Promise<void>;
+  onImportPreferences: (
+    nextPrefs: CreativePreferencesState,
+    nextFeedback: UserFeedbackItem[]
+  ) => Promise<void>;
+  onSyncCloud: () => Promise<void>;
 }
 
 export const OwnerLearningDashboardSection: React.FC<OwnerLearningDashboardSectionProps> = ({
   ownerEmail,
   emailVerified,
   globalIntelligence,
+  preferences,
+  feedbackList,
+  syncState,
+  lastSyncedAt,
+  syncDiagnostics,
   onRefreshFromCloud,
   onPublishOwnerSnapshot,
+  onImportPreferences,
+  onSyncCloud,
 }) => {
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [advNotice, setAdvNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    prefs: CreativePreferencesState;
+    feedback: UserFeedbackItem[];
+    summary: string;
+  } | null>(null);
 
   const authorized = isVerifiedOwnerAccount(ownerEmail, emailVerified);
 
@@ -549,6 +585,153 @@ export const OwnerLearningDashboardSection: React.FC<OwnerLearningDashboardSecti
             ))}
           </div>
         )}
+      </section>
+
+      {/* SECTION D: ADVANCED SETTINGS (OWNER ONLY — JSON PORTABILITY & SYNC DIAGNOSTICS) */}
+      <section className="p-4 sm:p-5 rounded-2xl bg-[#141418] border border-amber-400/25 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-amber-300 flex items-center gap-2">
+              <Sliders className="w-4 h-4" />
+              <span>Advanced Settings (Authorized Owner Only)</span>
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Import/Export creative preference JSON backups and inspect Firestore sync diagnostics.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setAdvNotice(null);
+                if (file.size > 1024 * 1024) {
+                  setAdvNotice({ ok: false, text: 'Import rejected: file exceeds 1 MB limit.' });
+                  return;
+                }
+                try {
+                  const text = await file.text();
+                  const parsed = JSON.parse(text) as unknown;
+                  const validated = validateImportedPreferencesPayload(parsed, preferences);
+                  setPendingImport({ fileName: file.name, ...validated });
+                } catch (err) {
+                  setPendingImport(null);
+                  setAdvNotice({
+                    ok: false,
+                    text: err instanceof Error ? err.message : 'Could not parse imported JSON file.',
+                  });
+                }
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0c0c0f] hover:border-amber-400/40 text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" />
+              <span>Import JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const jsonStr = buildPreferencesExportPayload(preferences, feedbackList);
+                const blob = new Blob([jsonStr], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `reelsuno-preferences-${new Date().toISOString().slice(0, 10)}.json`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                setAdvNotice({ ok: true, text: 'Exported creative preferences and feedback JSON.' });
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/12 bg-[#0c0c0f] hover:border-amber-400/40 text-xs text-zinc-200 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-400" />
+              <span>Export JSON</span>
+            </button>
+          </div>
+        </div>
+
+        {advNotice && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-xs ${
+              advNotice.ok
+                ? 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
+                : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+            }`}
+          >
+            {advNotice.text}
+          </div>
+        )}
+
+        {pendingImport && (
+          <div className="p-4 rounded-xl bg-[#0c0c0f] border border-amber-400/45 space-y-3 text-xs">
+            <div>
+              <div className="font-semibold text-amber-200">
+                Confirm Import Overwrite ({pendingImport.fileName})
+              </div>
+              <p className="text-zinc-300 mt-1">{pendingImport.summary}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setAdvNotice(null);
+                  try {
+                    await onImportPreferences(pendingImport.prefs, pendingImport.feedback);
+                    await onSyncCloud();
+                    setPendingImport(null);
+                    setAdvNotice({ ok: true, text: 'Imported JSON preferences and synced to Firestore.' });
+                  } catch (err) {
+                    setAdvNotice({
+                      ok: false,
+                      text:
+                        err instanceof Error
+                          ? `Imported locally; cloud sync pending (${err.message}).`
+                          : 'Imported locally; cloud sync pending.',
+                    });
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="min-h-[36px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
+              >
+                Confirm &amp; Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="min-h-[36px] px-3.5 rounded-lg border border-white/15 text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="p-3 rounded-xl bg-[#0c0c0f] border border-white/10 text-[11px] text-zinc-400 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-zinc-200">Developer Sync Diagnostics</span>
+            <span className="font-mono-num text-amber-300">
+              State: {syncState}
+              {lastSyncedAt ? ` · ${new Date(lastSyncedAt).toLocaleString()}` : ''}
+            </span>
+          </div>
+          <p className="break-words text-zinc-400">
+            {syncDiagnostics || 'No pending Firestore diagnostic errors.'}
+          </p>
+        </div>
       </section>
     </div>
   );

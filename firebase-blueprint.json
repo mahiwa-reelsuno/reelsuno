@@ -124,7 +124,7 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-only user profile document"
     },
-    "/users/{userId}/creativePreferences/{prefId}": {
+    "/users/{uid}/creativePreferences/default": {
       "schema": { "$ref": "#/entities/CreativePreferences" },
       "description": "Owner-only creative style defaults"
     },

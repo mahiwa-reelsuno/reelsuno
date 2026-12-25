@@ -353,14 +353,11 @@ service cloud.firestore {
         && isValidTimestamp(request.resource.data.updatedAt);
     }
 
-    // ── Creative Preferences (UID-isolated, owner-only) ──
-    match /users/{userId}/creativePreferences/{prefId} {
-      allow read, delete: if isOwner(userId);
-
-      allow create, update: if isOwner(userId)
-        && hasNoSecretFields()
-        && prefId.size() > 0 && prefId.size() <= 40
-        && request.resource.data.keys().hasOnly([
+    // ── Creative Preferences (UID-isolated, owner-only concrete default document) ──
+    function isValidCreativePreferences(uid) {
+      return hasNoSecretFields()
+        && incoming().keys().hasAll(['ownerId', 'updatedAt'])
+        && incoming().keys().hasOnly([
           'ownerId',
           'learningEnabled',
           'preferredFont',
@@ -380,83 +377,97 @@ service cloud.firestore {
           'emotionEffects',
           'updatedAt'
         ])
-        && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
-        && ownerIdUnchanged(userId)
-        && optionalUidUnchanged(userId)
-        && isValidTimestamp(request.resource.data.updatedAt)
+        && incoming().ownerId == uid
+        && isValidTimestamp(incoming().updatedAt)
         && (
-          !('learningEnabled' in request.resource.data)
-          || request.resource.data.learningEnabled is bool
+          !('learningEnabled' in incoming())
+          || incoming().learningEnabled is bool
         )
         && (
-          !('preferredFont' in request.resource.data)
-          || (request.resource.data.preferredFont is string && request.resource.data.preferredFont.size() <= 60)
+          !('preferredFont' in incoming())
+          || (incoming().preferredFont is string && incoming().preferredFont.size() <= 60)
         )
         && (
-          !('preferredFontSize' in request.resource.data)
-          || (request.resource.data.preferredFontSize is number
-              && request.resource.data.preferredFontSize >= 24
-              && request.resource.data.preferredFontSize <= 100)
+          !('preferredFontSize' in incoming())
+          || (incoming().preferredFontSize is number
+              && incoming().preferredFontSize >= 24
+              && incoming().preferredFontSize <= 100)
         )
         && (
-          !('preferredTextAlign' in request.resource.data)
-          || request.resource.data.preferredTextAlign in ['center', 'left', 'right']
+          !('preferredTextAlign' in incoming())
+          || incoming().preferredTextAlign in ['center', 'left', 'right']
         )
         && (
-          !('preferredTextColor' in request.resource.data)
-          || (request.resource.data.preferredTextColor is string && request.resource.data.preferredTextColor.size() <= 32)
+          !('preferredTextColor' in incoming())
+          || (incoming().preferredTextColor is string && incoming().preferredTextColor.size() <= 32)
         )
         && (
-          !('preferredHighlightColor' in request.resource.data)
-          || (request.resource.data.preferredHighlightColor is string && request.resource.data.preferredHighlightColor.size() <= 32)
+          !('preferredHighlightColor' in incoming())
+          || (incoming().preferredHighlightColor is string && incoming().preferredHighlightColor.size() <= 32)
         )
         && (
-          !('preferredGlowColor' in request.resource.data)
-          || (request.resource.data.preferredGlowColor is string && request.resource.data.preferredGlowColor.size() <= 32)
+          !('preferredGlowColor' in incoming())
+          || (incoming().preferredGlowColor is string && incoming().preferredGlowColor.size() <= 32)
         )
         && (
-          !('preferredAnimation' in request.resource.data)
-          || (request.resource.data.preferredAnimation is string && request.resource.data.preferredAnimation.size() <= 40)
+          !('preferredAnimation' in incoming())
+          || (incoming().preferredAnimation is string && incoming().preferredAnimation.size() <= 40)
         )
         && (
-          !('preferredAnimationSpeed' in request.resource.data)
-          || (request.resource.data.preferredAnimationSpeed is number
-              && request.resource.data.preferredAnimationSpeed >= 0.5
-              && request.resource.data.preferredAnimationSpeed <= 2.5)
+          !('preferredAnimationSpeed' in incoming())
+          || (incoming().preferredAnimationSpeed is number
+              && incoming().preferredAnimationSpeed >= 0.5
+              && incoming().preferredAnimationSpeed <= 2.5)
         )
         && (
-          !('preferredTransition' in request.resource.data)
-          || (request.resource.data.preferredTransition is string && request.resource.data.preferredTransition.size() <= 40)
+          !('preferredTransition' in incoming())
+          || (incoming().preferredTransition is string && incoming().preferredTransition.size() <= 40)
         )
         && (
-          !('preferredMusicVolume' in request.resource.data)
-          || (request.resource.data.preferredMusicVolume is number
-              && request.resource.data.preferredMusicVolume >= 0
-              && request.resource.data.preferredMusicVolume <= 100)
+          !('preferredMusicVolume' in incoming())
+          || (incoming().preferredMusicVolume is number
+              && incoming().preferredMusicVolume >= 0
+              && incoming().preferredMusicVolume <= 100)
         )
         && (
-          !('preferredVoiceVolume' in request.resource.data)
-          || (request.resource.data.preferredVoiceVolume is number
-              && request.resource.data.preferredVoiceVolume >= 0
-              && request.resource.data.preferredVoiceVolume <= 150)
+          !('preferredVoiceVolume' in incoming())
+          || (incoming().preferredVoiceVolume is number
+              && incoming().preferredVoiceVolume >= 0
+              && incoming().preferredVoiceVolume <= 150)
         )
         && (
-          !('preferredDuration' in request.resource.data)
-          || request.resource.data.preferredDuration in [15, 30, 45, 60]
+          !('preferredDuration' in incoming())
+          || incoming().preferredDuration in [15, 30, 45, 60]
         )
         && (
-          !('preferredUseEmojis' in request.resource.data)
-          || request.resource.data.preferredUseEmojis is bool
+          !('preferredUseEmojis' in incoming())
+          || incoming().preferredUseEmojis is bool
         )
         && (
-          !('preferredEffectIntensity' in request.resource.data)
-          || (request.resource.data.preferredEffectIntensity is number
-              && request.resource.data.preferredEffectIntensity >= 0
-              && request.resource.data.preferredEffectIntensity <= 100)
+          !('preferredEffectIntensity' in incoming())
+          || (incoming().preferredEffectIntensity is number
+              && incoming().preferredEffectIntensity >= 0
+              && incoming().preferredEffectIntensity <= 100)
         )
         && (
-          !('emotionEffects' in request.resource.data)
-          || request.resource.data.emotionEffects is map
+          !('emotionEffects' in incoming())
+          || (incoming().emotionEffects is map && incoming().emotionEffects.size() <= 24)
+        );
+    }
+
+    match /users/{uid}/creativePreferences/default {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && isValidCreativePreferences(uid);
+
+      allow update: if request.auth != null
+        && request.auth.uid == uid
+        && isValidCreativePreferences(uid)
+        && (
+          !('ownerId' in existing())
+          || incoming().ownerId == existing().ownerId
         );
     }
 
@@ -475,7 +486,6 @@ service cloud.firestore {
         ])
         && request.resource.data.keys().hasAll(['ownerId', 'updatedAt'])
         && ownerIdUnchanged(userId)
-        && optionalUidUnchanged(userId)
         && isValidTimestamp(request.resource.data.updatedAt)
         && (
           !('learningEnabled' in request.resource.data)
@@ -507,7 +517,6 @@ service cloud.firestore {
         ])
         && request.resource.data.keys().hasAll(['ownerId', 'rating', 'createdAt'])
         && ownerIdUnchanged(userId)
-        && optionalUidUnchanged(userId)
         && request.resource.data.rating in ['love', 'good', 'adjust']
         && isValidTimestamp(request.resource.data.createdAt)
         && (
